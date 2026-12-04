@@ -3,9 +3,9 @@
 **App Name:** Auto Split  
 **Package ID:** `com.autosplit.app`  
 **Min SDK:** 26 (Android 8.0) · **Target SDK:** 36  
-**Current Version Code:** 155  
-**Current Version Name:** 1.55  
-**Latest Installable APK:** `AutoSplit-v1.55.apk`
+**Current Version Code:** 156  
+**Current Version Name:** 1.56  
+**Latest Installable APK:** `AutoSplit-v1.56.apk`
 
 ---
 
@@ -33,3 +33,4 @@
 | v1.44 | 144 | `AutoSplit-v1.44.apk` | 9.46 MB | 2026-12-04 13:46 IST |
 | v1.45 | 145 | `AutoSplit-v1.45.apk` | 9.48 MB | 2026-12-04 14:08 IST |
 | v1.55 | 155 | `AutoSplit-v1.55.apk` | 9.40 MB | 2026-12-04 19:16 IST |
+| v1.56 | 156 | `AutoSplit-v1.56.apk` | 9.42 MB | 2026-12-04 19:20 IST |
