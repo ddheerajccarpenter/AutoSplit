@@ -2,10 +2,15 @@ package com.autosplit.app.ui.addexpense
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -40,14 +46,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
 import com.autosplit.app.core.ui.PressTextButton
 import androidx.compose.material3.rememberDatePickerState
-import com.autosplit.app.core.motion.elasticDirectionalPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
@@ -67,6 +73,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.autosplit.app.core.currency.PaiseMath
+import com.autosplit.app.core.motion.AutoSplitMotion
 import com.autosplit.app.core.motion.PressWeight
 import com.autosplit.app.core.motion.elasticClickable
 import com.autosplit.app.core.motion.rememberReducedMotionEnabled
@@ -254,15 +261,28 @@ fun AddExpenseScreen(
         }
     }
 
-    // Defer to NavHost's native predictive-back preview when clean; intercept cleanly when dirty.
+    var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
+
+    // Defer to NavHost's native predictive-back preview when clean; show subtle progressive peel when dirty.
     PredictiveBackHandler(enabled = hasUnsavedChanges && !isSaving) { progress ->
         try {
-            progress.collect { }
+            progress.collect { backEvent ->
+                predictiveBackProgress = if (reducedMotion) 0f else backEvent.progress.coerceIn(0f, 1f)
+            }
+            predictiveBackProgress = 0f
             showDiscardDialog = true
         } catch (_: CancellationException) {
-            // Canceled halfway: leave editor and draft intact
+            // Canceled halfway: restore screen smoothly and leave editor and draft intact
+            predictiveBackProgress = 0f
         }
     }
+
+    val backRestScale by animateFloatAsState(
+        targetValue = 1f - 0.045f * predictiveBackProgress,
+        animationSpec = if (predictiveBackProgress > 0f || reducedMotion) snap() else AutoSplitMotion.buttonReleaseSpring(),
+        label = "dirtyBackScale"
+    )
+    val backCornerDp = (24f * predictiveBackProgress).dp
 
     val parsedPaise = remember(amountInput) { PaiseMath.parseRupeesToPaise(amountInput) }
     val amountHasInvalidFormat = amountInput.isNotBlank() && parsedPaise == null
@@ -444,8 +464,15 @@ fun AddExpenseScreen(
     )
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = backRestScale
+                scaleY = backRestScale
+            }
+            .clip(RoundedCornerShape(backCornerDp)),
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Surface(color = MaterialTheme.colorScheme.background) {
                 Column(
@@ -493,37 +520,43 @@ fun AddExpenseScreen(
         bottomBar = {
             if (snapshot != null) {
                 Surface(color = MaterialTheme.colorScheme.background) {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
                             .imePadding()
-                            .padding(horizontal = AutoSplitSpacing.ScreenHorizontal, vertical = 12.dp),
-                        contentAlignment = Alignment.Center
                     ) {
-                        SpringButton(
-                            onClick = ::submitExpense,
-                            enabled = isFormValid,
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        Box(
                             modifier = Modifier
-                                .widthIn(max = AutoSplitSpacing.MaxContentWidth)
                                 .fillMaxWidth()
-                                .heightIn(min = 52.dp)
+                                .padding(horizontal = AutoSplitSpacing.ScreenHorizontal, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = when {
-                                    isSaving -> "Saving…"
-                                    existingExpense != null -> "Save changes"
-                                    else -> "Save expense"
-                                },
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                            SpringButton(
+                                onClick = ::submitExpense,
+                                enabled = isFormValid,
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .widthIn(max = AutoSplitSpacing.MaxContentWidth)
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        isSaving -> "Saving…"
+                                        existingExpense != null -> "Save changes"
+                                        else -> "Save expense"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
                         }
                     }
                 }
@@ -613,7 +646,7 @@ fun AddExpenseScreen(
                                     capitalization = KeyboardCapitalization.Sentences,
                                     imeAction = ImeAction.Next
                                 ),
-                                modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
 
@@ -653,7 +686,7 @@ fun AddExpenseScreen(
                                     keyboardType = KeyboardType.Decimal,
                                     imeAction = ImeAction.Done
                                 ),
-                                modifier = Modifier.elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                                modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(amountFocusRequester)
                                     .graphicsLayer {
@@ -663,8 +696,8 @@ fun AddExpenseScreen(
                             )
                         }
 
-                        // Paid by selector card
-                        PressCard(
+                        // Paid by selector card (container stays static; dropdown trigger and pills animate)
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -705,20 +738,30 @@ fun AddExpenseScreen(
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
+                                        val payerChevronRot by animateFloatAsState(
+                                            targetValue = if (payerExpanded) 180f else 0f,
+                                            animationSpec = if (reducedMotion) snap() else AutoSplitMotion.buttonReleaseSpring(),
+                                            label = "payerChevron"
+                                        )
                                         FaIcon(
                                             icon = FaSolidIcon.CHEVRON_DOWN,
                                             contentDescription = "Choose payer",
                                             size = 14.dp,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.graphicsLayer { rotationZ = payerChevronRot }
                                         )
                                     }
                                 }
                                 AnimatedVisibility(
                                     visible = payerExpanded,
-                                    enter = expandVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) +
-                                        scaleIn(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.94f),
-                                    exit = shrinkVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) +
-                                        scaleOut(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium), targetScale = 0.94f)
+                                    enter = if (reducedMotion) androidx.compose.animation.EnterTransition.None else {
+                                        expandVertically(AutoSplitMotion.expandableSizeSpring()) +
+                                            fadeIn(AutoSplitMotion.contentFadeTween())
+                                    },
+                                    exit = if (reducedMotion) androidx.compose.animation.ExitTransition.None else {
+                                        shrinkVertically(AutoSplitMotion.expandableSizeSpring()) +
+                                            fadeOut(AutoSplitMotion.contentFadeTween(130))
+                                    }
                                 ) {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -741,8 +784,8 @@ fun AddExpenseScreen(
                             }
                         }
 
-                        // Split between selector card
-                        PressCard(
+                        // Split between selector card (container stays static; dropdown trigger and pills animate)
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -789,20 +832,30 @@ fun AddExpenseScreen(
                                                 MaterialTheme.colorScheme.onSurface
                                             }
                                         )
+                                        val splitChevronRot by animateFloatAsState(
+                                            targetValue = if (participantsExpanded) 180f else 0f,
+                                            animationSpec = if (reducedMotion) snap() else AutoSplitMotion.buttonReleaseSpring(),
+                                            label = "splitChevron"
+                                        )
                                         FaIcon(
                                             icon = FaSolidIcon.CHEVRON_DOWN,
                                             contentDescription = "Choose roommates to split with",
                                             size = 14.dp,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.graphicsLayer { rotationZ = splitChevronRot }
                                         )
                                     }
                                 }
                                 AnimatedVisibility(
                                     visible = participantsExpanded,
-                                    enter = expandVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) +
-                                        scaleIn(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.94f),
-                                    exit = shrinkVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) +
-                                        scaleOut(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium), targetScale = 0.94f)
+                                    enter = if (reducedMotion) androidx.compose.animation.EnterTransition.None else {
+                                        expandVertically(AutoSplitMotion.expandableSizeSpring()) +
+                                            fadeIn(AutoSplitMotion.contentFadeTween())
+                                    },
+                                    exit = if (reducedMotion) androidx.compose.animation.ExitTransition.None else {
+                                        shrinkVertically(AutoSplitMotion.expandableSizeSpring()) +
+                                            fadeOut(AutoSplitMotion.contentFadeTween(130))
+                                    }
                                 ) {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -909,32 +962,47 @@ private fun MemberSelectionPill(
     onClick: () -> Unit
 ) {
     val label = if (isSignedIn) "${member.displayName} (You)" else member.displayName
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = if (isSelected) {
+    val reducedMotion = rememberReducedMotionEnabled()
+    val colorSpec = if (reducedMotion) snap() else AutoSplitMotion.filterColorSpec()
+    val bgColor by animateColorAsState(
+        targetValue = if (isSelected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
             MaterialTheme.colorScheme.surfaceContainerLowest
         },
-        contentColor = if (isSelected) {
+        animationSpec = colorSpec,
+        label = "memberPillBg"
+    )
+    val fgColor by animateColorAsState(
+        targetValue = if (isSelected) {
             MaterialTheme.colorScheme.onPrimaryContainer
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isSelected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
-        ),
+        animationSpec = colorSpec,
+        label = "memberPillFg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = colorSpec,
+        label = "memberPillBorder"
+    )
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = bgColor,
+        contentColor = fgColor,
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .heightIn(min = 48.dp)
             .semantics { selected = isSelected }
             .elasticClickable(
-                weight = PressWeight.LIGHT,
+                weight = PressWeight.SUBTLE,
                 shape = MaterialTheme.shapes.small,
+                highlightColor = fgColor,
                 role = role,
                 onClick = onClick
             )
@@ -965,7 +1033,7 @@ private fun SharePreviewCard(
     signedInMemberId: String,
     calculatedShares: Map<String, Long>
 ) {
-    PressCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,

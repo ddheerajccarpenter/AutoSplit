@@ -21,8 +21,9 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.autosplit.app.ui.theme.LocalAutoSplitDarkTheme
+import androidx.compose.ui.util.lerp
 import com.autosplit.app.ui.theme.LocalAutoSplitExtendedColors
+import com.autosplit.app.ui.theme.LocalThemeDarkProgress
 
 /**
  * AGSL shader applied strictly to the liquid-glass surface layer (never to foreground labels/icons)
@@ -80,22 +81,21 @@ fun LiquidGlassSurface(
     reducedMotion: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val isDark = LocalAutoSplitDarkTheme.current
+    val darkProgress = LocalThemeDarkProgress.current
     val extendedColors = LocalAutoSplitExtendedColors.current
     val glassBaseColor = when {
         useTranslucentLensFill -> extendedColors.glassLensBase
         else -> extendedColors.glassBarBase
     }
     val resolvedTintAlpha = tintAlpha ?: when {
-        useTranslucentLensFill && isDark -> 0.24f
-        useTranslucentLensFill -> 0.22f
-        isDark -> 0.14f
+        useTranslucentLensFill -> lerp(0.22f, 0.24f, darkProgress)
         else -> 0.14f
     }
     val tintWash = MaterialTheme.colorScheme.primaryContainer.copy(alpha = resolvedTintAlpha)
 
     val topLeftHighlight = extendedColors.glassRimTopLeft
     val bottomRightEdge = extendedColors.glassBottomEdge
+    val sheenAlpha = lerp(0.44f, 0.14f, darkProgress)
 
     val shiftOffset = highlightFocusX * 220f
     val borderBrush = Brush.linearGradient(
@@ -148,7 +148,7 @@ fun LiquidGlassSurface(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            topLeftHighlight.copy(alpha = if (isDark) 0.14f else 0.44f),
+                            topLeftHighlight.copy(alpha = sheenAlpha),
                             tintWash
                         )
                     )

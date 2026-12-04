@@ -219,4 +219,66 @@ class FloatingNavigationBarTest {
         composeRule.onNodeWithText("Balances").performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(listOf(TopLevelDestination.ACTIVITY, TopLevelDestination.BALANCES), navigations)
     }
+
+    @Test
+    fun pointerCancel_restoresCommittedSelectionWithoutNavigating() {
+        val navigations = mutableListOf<TopLevelDestination>()
+        composeRule.setContent {
+            AutoSplitTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    FloatingBottomNavigationBar(
+                        selectedDestination = TopLevelDestination.HOME,
+                        onSelectDestination = { navigations.add(it) },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
+        }
+
+        val homeCenter = composeRule.onNodeWithText("Home").fetchSemanticsNode().boundsInRoot.center
+        val balancesCenter = composeRule.onNodeWithText("Balances").fetchSemanticsNode().boundsInRoot.center
+
+        composeRule.onRoot().performTouchInput {
+            down(homeCenter)
+            moveTo(balancesCenter)
+            advanceEventTime(60L)
+            cancel()
+        }
+        composeRule.waitForIdle()
+
+        assertTrue("Canceled gesture must not commit navigation", navigations.isEmpty())
+        composeRule.onNodeWithText("Home").assertIsSelected()
+    }
+
+    @Test
+    fun rapidTapsAcrossAllTabs_commitInOrderWithoutDuplicateState() {
+        val navigations = mutableListOf<TopLevelDestination>()
+        var current by mutableStateOf(TopLevelDestination.HOME)
+
+        composeRule.setContent {
+            AutoSplitTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    FloatingBottomNavigationBar(
+                        selectedDestination = current,
+                        onSelectDestination = { next ->
+                            navigations.add(next)
+                            current = next
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Activity").performClick()
+        composeRule.onNodeWithText("Balances").performClick()
+        composeRule.onNodeWithText("Home").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            listOf(TopLevelDestination.ACTIVITY, TopLevelDestination.BALANCES, TopLevelDestination.HOME),
+            navigations
+        )
+        composeRule.onNodeWithText("Home").assertIsSelected()
+    }
 }

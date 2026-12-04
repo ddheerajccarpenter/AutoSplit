@@ -10,12 +10,15 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.autosplit.app.core.time.SpendingPeriod
 import com.autosplit.app.data.repository.SyncBannerState
@@ -25,6 +28,7 @@ import com.autosplit.app.navigation.TopLevelDestination
 import com.autosplit.app.ui.ActivityUiData
 import com.autosplit.app.ui.HomeUiData
 import com.autosplit.app.ui.activity.ActivityScreen
+import com.autosplit.app.ui.addexpense.AddExpenseScreen
 import com.autosplit.app.ui.home.HomeScreen
 import com.autosplit.app.ui.theme.AutoSplitTheme
 import com.autosplit.app.ui.theme.LocalExpressiveMotionEnabled
@@ -37,6 +41,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -157,5 +162,87 @@ class HouseholdTouchTest {
         row.performTouchInput { cancel() }
         ui.waitForIdle()
         assertTrue("Cancellation restores every pixel", rest.sameAs(row.captureToImage().asAndroidBitmap()))
+    }
+
+    @Test
+    fun bumpPopNavigationBar_previewsBumpOnHoldDragAndRestoresCleanlyOnCancel() {
+        val switches = mutableListOf<TopLevelDestination>()
+        ui.setContent {
+            AutoSplitTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalExpressiveMotionEnabled provides true) {
+                    Box(Modifier.fillMaxSize()) {
+                        FloatingBottomNavigationBar(
+                            selectedDestination = TopLevelDestination.HOME,
+                            onSelectDestination = { switches.add(it) },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+
+        val rootRest = ui.onRoot().captureToImage().asAndroidBitmap()
+        val home = ui.onNodeWithText("Home").fetchSemanticsNode().boundsInRoot.center
+        val balances = ui.onNodeWithText("Balances").fetchSemanticsNode().boundsInRoot.center
+
+        // Hold Home and drag to Balances: visual pixels must change to preview Balances bump-pop
+        // without committing navigation until release.
+        ui.onRoot().performTouchInput {
+            down(home)
+            advanceEventTime(300L)
+            moveTo(balances)
+            advanceEventTime(200L)
+        }
+        ui.waitForIdle()
+        assertTrue("Must not navigate during drag preview", switches.isEmpty())
+        val previewBmp = ui.onRoot().captureToImage().asAndroidBitmap()
+        assertFalse("Bump-pop preview must visibly update the navigation bar", rootRest.sameAs(previewBmp))
+
+        // Cancel gesture and settle: bar must return cleanly to committed Home resting pixels
+        ui.onRoot().performTouchInput { cancel() }
+        ui.waitForIdle()
+        assertTrue("Canceled drag must not navigate", switches.isEmpty())
+        val restoredBmp = ui.onRoot().captureToImage().asAndroidBitmap()
+        assertTrue("Cancel must restore resting navigation pill", rootRest.sameAs(restoredBmp))
+    }
+
+    @Test
+    fun addExpenseSaveButton_staysAboveSystemNavigationBarInsets() {
+        val m1 = Member("m1", "h1", "Member One", "", 0, isSignedInUser = true)
+        val snap = HouseholdLedgerSnapshot(
+            household = HouseholdConfig("h1", "Room 4B"),
+            members = listOf(m1),
+            signedInMember = m1,
+            expenses = emptyList(),
+            repayments = emptyList(),
+            currentMonthRentStatus = MonthlyRentStatus("h1", "m1", "2026-12", RentPaymentStatus.UNPAID, 550_000L)
+        )
+        var navBarBottomPx = 0
+        var rootHeightPx = 0
+
+        ui.setContent {
+            val density = LocalDensity.current
+            navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+            AutoSplitTheme {
+                Box(Modifier.fillMaxSize()) {
+                    AddExpenseScreen(
+                        ledgerState = LoadState.Ready(snap),
+                        onBack = {},
+                        onRetryLoad = {},
+                        onSaveExpense = { _, _, _, _, _, _, _, _ -> Result.success(true) },
+                        onSaved = {}
+                    )
+                }
+            }
+        }
+        ui.waitForIdle()
+
+        rootHeightPx = ui.onRoot().fetchSemanticsNode().boundsInRoot.height.toInt()
+        val saveBounds = ui.onNodeWithText("Save expense").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Save button bottom (${saveBounds.bottom}) must sit above nav inset (${rootHeightPx - navBarBottomPx})",
+            saveBounds.bottom <= (rootHeightPx - navBarBottomPx).toFloat() + 1f
+        )
     }
 }

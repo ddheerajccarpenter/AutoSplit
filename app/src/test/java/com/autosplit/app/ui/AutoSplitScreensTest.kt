@@ -1,9 +1,13 @@
 package com.autosplit.app.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -463,5 +467,168 @@ class AutoSplitScreensTest {
         )
         switches[0].performScrollTo().performClick()
         assertTrue(latestShakeSetting == false)
+    }
+
+    @Test
+    fun activityScreen_lastFilterChipScrollsFully_andResetFiltersRestoresEntries() {
+        val oldExpense = ExpenseRecord(
+            id = "e-old",
+            clientOperationId = "tx-old",
+            householdId = "h1",
+            description = "Old gas cylinder",
+            amountPaise = 90_000L,
+            payerId = "m1",
+            recordedById = "m1",
+            purchaseDateIso = "2024-01-10",
+            participantShares = mapOf("m1" to 45_000L, "m2" to 45_000L),
+            createdAtMillis = 1_704_844_800_000L,
+            syncStatus = SyncStatus.SYNCED
+        )
+
+        composeRule.setContent {
+            AutoSplitTheme {
+                ActivityScreen(
+                    activityState = LoadState.Ready(
+                        ActivityUiData(
+                            householdId = "h1",
+                            signedInMemberId = "m1",
+                            membersById = testMembers.associateBy { it.id },
+                            entries = listOf(ActivityEntry.Purchase(oldExpense))
+                        )
+                    ),
+                    onRetry = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("This month").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("This month").assertIsSelected()
+        composeRule.onNodeWithText("No matching activity").assertExists()
+
+        composeRule.onNodeWithText("Reset filters").performClick()
+        composeRule.onNodeWithText("Old gas cylinder").assertExists()
+    }
+
+    @Test
+    fun activityScreen_nestedEditIconTriggersEditWithoutOpeningDetail() {
+        var openedDetail = 0
+        var editedId: String? = null
+        val expense = ExpenseRecord(
+            id = "e1",
+            clientOperationId = "tx1",
+            householdId = "h1",
+            description = "WiFi bill",
+            amountPaise = 99_900L,
+            payerId = "m1",
+            recordedById = "m1",
+            purchaseDateIso = "2026-12-04",
+            participantShares = mapOf("m1" to 33_300L, "m2" to 33_300L, "m3" to 33_300L),
+            createdAtMillis = 1_764_830_000_000L,
+            syncStatus = SyncStatus.SYNCED
+        )
+
+        composeRule.setContent {
+            AutoSplitTheme {
+                ActivityScreen(
+                    activityState = LoadState.Ready(
+                        ActivityUiData(
+                            householdId = "h1",
+                            signedInMemberId = "m1",
+                            membersById = testMembers.associateBy { it.id },
+                            entries = listOf(ActivityEntry.Purchase(expense))
+                        )
+                    ),
+                    onRetry = {},
+                    onOpenExpenseDetail = { openedDetail++ },
+                    onEditExpense = { editedId = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Edit WiFi bill").performClick()
+        assertTrue(editedId == "e1")
+        assertTrue(openedDetail == 0)
+    }
+
+    @Test
+    fun accountScreen_expandableShakeInfoRevealsDetails() {
+        val snap = HouseholdLedgerSnapshot(
+            household = testHousehold,
+            members = testMembers,
+            signedInMember = testMembers.first(),
+            expenses = emptyList(),
+            repayments = emptyList(),
+            currentMonthRentStatus = unpaidRent,
+            allRentStatuses = listOf(unpaidRent),
+            pendingOperationsCount = 0
+        )
+
+        composeRule.setContent {
+            AutoSplitTheme {
+                com.autosplit.app.ui.account.AccountScreen(
+                    ledgerState = LoadState.Ready(snap),
+                    session = com.autosplit.app.data.local.prefs.SessionState(
+                        householdId = "h1",
+                        signedInMemberId = "m1",
+                        rentRemindersEnabled = true,
+                        shakeToAddEnabled = true,
+                        darkThemeOverride = false
+                    ),
+                    updateCheckState = UpdateCheckUiState.Idle,
+                    onBack = {},
+                    onRetryLoad = {},
+                    onSavePaymentDetails = { _, _, _, _ -> Result.success(Unit) },
+                    onToggleRentReminders = {},
+                    onToggleShakeToAdd = {},
+                    onSelectDarkTheme = {},
+                    onMarkMyRentPaid = {},
+                    onChangePassword = { com.autosplit.app.data.remote.RemoteResult.Success(Unit) },
+                    onCheckForUpdate = {},
+                    onDownloadAndInstallUpdate = { _, _ -> },
+                    onSignOut = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("About background shake & launcher shortcut")
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithText("Android 16", substring = true).performScrollTo().assertExists()
+    }
+
+    @Test
+    fun themeToggle_preservesAddExpenseDraftValues() {
+        val snapshot = HouseholdLedgerSnapshot(
+            household = testHousehold,
+            members = testMembers,
+            signedInMember = testMembers.first(),
+            expenses = emptyList(),
+            repayments = emptyList(),
+            currentMonthRentStatus = unpaidRent
+        )
+        var dark by mutableStateOf(false)
+
+        composeRule.setContent {
+            AutoSplitTheme(darkTheme = dark) {
+                AddExpenseScreen(
+                    ledgerState = LoadState.Ready(snapshot),
+                    onBack = {},
+                    onRetryLoad = {},
+                    onSaveExpense = { _, _, _, _, _, _, _, _ -> Result.success(true) },
+                    onSaved = {}
+                )
+            }
+        }
+
+        val textFields = composeRule.onAllNodes(hasSetTextAction())
+        textFields[0].performTextInput("Coffee beans")
+        textFields[1].performTextInput("300")
+
+        dark = true
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Coffee beans").assertExists()
+        composeRule.onNodeWithText("300").assertExists()
+        composeRule.onNodeWithText("Save expense").assertIsEnabled()
     }
 }

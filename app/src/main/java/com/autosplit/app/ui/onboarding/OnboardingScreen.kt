@@ -24,11 +24,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import com.autosplit.app.core.ui.PressCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.autosplit.app.core.ui.PressTextButton
-import com.autosplit.app.core.motion.PressWeight
-import com.autosplit.app.core.motion.elasticDirectionalPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -208,7 +206,7 @@ fun OnboardingScreen(
             }
 
             if (infoMessage != null) {
-                PressCard(
+                Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -235,7 +233,7 @@ fun OnboardingScreen(
                             keyboardType = KeyboardType.Email,
                             imeAction = ImeAction.Next
                         ),
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     OutlinedTextField(
@@ -250,7 +248,7 @@ fun OnboardingScreen(
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done
                         ),
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     Row(
@@ -288,7 +286,7 @@ fun OnboardingScreen(
                     }
 
                     if (!repository.isRemoteConfigured) {
-                        PressCard(
+                        Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
@@ -333,7 +331,7 @@ fun OnboardingScreen(
                             keyboardType = KeyboardType.Email,
                             imeAction = ImeAction.Done
                         ),
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     SpringButton(
@@ -366,7 +364,7 @@ fun OnboardingScreen(
                 }
 
                 AuthScreenMode.LOCAL_PROVISIONING -> {
-                    PressCard(
+                    Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -412,7 +410,7 @@ fun OnboardingScreen(
                             capitalization = KeyboardCapitalization.Words,
                             imeAction = ImeAction.Next
                         ),
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     Text("Roommate 1 (You)", style = MaterialTheme.typography.titleSmall)
@@ -424,7 +422,7 @@ fun OnboardingScreen(
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = yourContact,
@@ -433,7 +431,7 @@ fun OnboardingScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     Text("Roommate 2", style = MaterialTheme.typography.titleSmall)
@@ -445,7 +443,7 @@ fun OnboardingScreen(
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = roommateTwoContact,
@@ -454,7 +452,7 @@ fun OnboardingScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     Text("Roommate 3", style = MaterialTheme.typography.titleSmall)
@@ -466,7 +464,7 @@ fun OnboardingScreen(
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = roommateThreeContact,
@@ -475,7 +473,7 @@ fun OnboardingScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     Spacer(modifier = Modifier.height(4.dp))

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,17 +24,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import com.autosplit.app.core.ui.PressIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
 import com.autosplit.app.core.ui.PressTextButton
+import com.autosplit.app.core.ui.SpringSegmentedControl
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -181,7 +177,7 @@ fun HomeScreen(
                     else -> ""
                 }
                 item(key = "sync_error") {
-                    PressCard(
+                    Surface(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -311,8 +307,10 @@ fun HomeScreen(
 
                     if (data.overview.recentExpenses.isEmpty()) {
                         item(key = "empty_expenses") {
-                            PressCard(
-                                modifier = Modifier.fillMaxWidth(),
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(),
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow
                             ) {
@@ -332,12 +330,14 @@ fun HomeScreen(
                             items = data.overview.recentExpenses,
                             key = { it.id }
                         ) { expense ->
-                            RecentExpenseRow(
-                                expense = expense,
-                                membersById = data.membersById,
-                                signedInMemberId = data.signedInMember.id,
-                                onClick = { onOpenExpenseDetail(expense.id) }
-                            )
+                            Box(modifier = Modifier.animateItem()) {
+                                RecentExpenseRow(
+                                    expense = expense,
+                                    membersById = data.membersById,
+                                    signedInMemberId = data.signedInMember.id,
+                                    onClick = { onOpenExpenseDetail(expense.id) }
+                                )
+                            }
                         }
                     }
                 }
@@ -351,58 +351,12 @@ private fun PeriodPillSelector(
     selectedPeriod: SpendingPeriod,
     onSelectPeriod: (SpendingPeriod) -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SpendingPeriod.entries.forEach { period ->
-                val isSelected = period == selectedPeriod
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                        .semantics { selected = isSelected }
-                        .elasticClickable(
-                            weight = PressWeight.LIGHT,
-                            shape = RoundedCornerShape(50),
-                            role = Role.Tab,
-                            onClick = { onSelectPeriod(period) }
-                        )
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                Color.Transparent
-                            }
-                        )
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = period.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-    }
+    SpringSegmentedControl(
+        options = SpendingPeriod.entries,
+        selectedOption = selectedPeriod,
+        optionLabel = { it.label },
+        onSelectOption = onSelectPeriod
+    )
 }
 
 @Composable
@@ -411,7 +365,7 @@ private fun OverviewHeroSpendingCard(
     myShareText: String
 ) {
     val extended = LocalAutoSplitExtendedColors.current
-    PressCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
         color = extended.heroSurface,

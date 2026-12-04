@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,10 +38,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
-import com.autosplit.app.core.motion.elasticDirectionalPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -212,10 +212,12 @@ fun BalancesScreen(
                             items = summary.youOwe,
                             key = { "owe_${it.member.id}" }
                         ) { balance ->
-                            YouOweRow(
-                                balance = balance,
-                                onOpenDetail = { openCounterpartySheet(balance.member, balance.amountPaise) }
-                            )
+                            Box(modifier = Modifier.animateItem()) {
+                                YouOweRow(
+                                    balance = balance,
+                                    onOpenDetail = { openCounterpartySheet(balance.member, balance.amountPaise) }
+                                )
+                            }
                         }
                     }
 
@@ -232,10 +234,12 @@ fun BalancesScreen(
                             items = summary.owedToYou,
                             key = { "owed_${it.member.id}" }
                         ) { balance ->
-                            OwedToYouRow(
-                                balance = balance,
-                                onOpenDetail = { openCounterpartySheet(balance.member, null) }
-                            )
+                            Box(modifier = Modifier.animateItem()) {
+                                OwedToYouRow(
+                                    balance = balance,
+                                    onOpenDetail = { openCounterpartySheet(balance.member, null) }
+                                )
+                            }
                         }
                     }
 
@@ -251,24 +255,26 @@ fun BalancesScreen(
                             items = summary.pendingSettlements,
                             key = { "pending_${it.id}" }
                         ) { settlement ->
-                            PendingSettlementCard(
-                                settlement = settlement,
-                                membersById = data.membersById,
-                                signedInMemberId = data.signedInMember.id,
-                                busy = settlementBusy,
-                                onConfirm = { received ->
-                                    scope.launch(Dispatchers.Main.immediate) {
-                                        settlementBusy = true
-                                        onConfirmSettlementReceipt(
-                                            data.householdId,
-                                            data.signedInMember.id,
-                                            settlement.id,
-                                            received
-                                        )
-                                        settlementBusy = false
+                            Box(modifier = Modifier.animateItem()) {
+                                PendingSettlementCard(
+                                    settlement = settlement,
+                                    membersById = data.membersById,
+                                    signedInMemberId = data.signedInMember.id,
+                                    busy = settlementBusy,
+                                    onConfirm = { received ->
+                                        scope.launch(Dispatchers.Main.immediate) {
+                                            settlementBusy = true
+                                            onConfirmSettlementReceipt(
+                                                data.householdId,
+                                                data.signedInMember.id,
+                                                settlement.id,
+                                                received
+                                            )
+                                            settlementBusy = false
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
 
@@ -277,6 +283,7 @@ fun BalancesScreen(
                             EmptyBalancesState(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .animateItem()
                                     .padding(top = 24.dp)
                             )
                         }
@@ -314,6 +321,8 @@ fun BalancesScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = AutoSplitSpacing.ScreenHorizontal)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -325,7 +334,7 @@ fun BalancesScreen(
                 )
 
                 val net = detail.netBalancePaise
-                PressCard(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -356,7 +365,7 @@ fun BalancesScreen(
 
                 // Contributing purchases
                 if (detail.contributingPurchases.isNotEmpty()) {
-                    PressCard(
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -437,7 +446,7 @@ fun BalancesScreen(
                     }
 
                     // Recipient saved UPI ID / QR
-                    PressCard(
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -502,7 +511,7 @@ fun BalancesScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(14.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     OutlinedTextField(
@@ -512,7 +521,7 @@ fun BalancesScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(14.dp))
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     if (upiStatusMessage != null) {
@@ -621,7 +630,7 @@ private fun BalanceSummaryCard(
     amountText: String,
     icon: FaSolidIcon
 ) {
-    PressCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -678,7 +687,7 @@ private fun PendingSettlementCard(
         if (it.id == signedInMemberId) "You" else it.displayName
     } ?: "Roommate"
 
-    PressCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),

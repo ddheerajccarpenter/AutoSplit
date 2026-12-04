@@ -5,9 +5,14 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -15,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +31,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
@@ -34,7 +41,101 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import com.autosplit.app.ui.theme.LocalExpressiveMotionEnabled
+
+/**
+ * Centralized motion design tokens for Auto Split.
+ * Spring specs are used for surfaces with physical momentum; tween specs for informational transitions.
+ */
+object AutoSplitMotion {
+    // Informational transition durations (ms)
+    const val THEME_COLOR_MS = 220
+    const val SCREEN_TRANSITION_MS = 260
+    const val CONTENT_FADE_MS = 170
+    const val DIALOG_APPEAR_MS = 210
+    const val FILTER_SELECT_MS = 190
+
+    // Bottom navigation bump-pop tuning targets
+    const val NAV_PRESS_SCALE = 0.965f
+    const val NAV_POP_SCALE_Y_BOOST = 0.068f
+    const val NAV_POP_SCALE_X_BOOST = 0.022f
+    const val NAV_ICON_POP_BOOST = 0.055f
+    const val NAV_ICON_REST_SCALE = 1.03f
+    val NavRestingUpwardBump = 4.5.dp
+    val NavPopExtraLift = 3.0.dp
+    val NavPillRestingCornerRadius = 22.dp
+    val NavPillEmergingCornerRadius = 17.dp
+
+    // Physical damped springs
+    fun buttonReleaseSpring() = spring<Float>(
+        dampingRatio = 0.84f,
+        stiffness = 560f
+    )
+
+    fun cardReleaseSpring() = spring<Float>(
+        dampingRatio = 0.78f,
+        stiffness = 360f
+    )
+
+    fun navBumpPopSpring() = spring<Float>(
+        dampingRatio = 0.64f,
+        stiffness = 340f
+    )
+
+    fun navContractSpring() = spring<Float>(
+        dampingRatio = 0.88f,
+        stiffness = 500f
+    )
+
+    fun navPressReleaseSpring() = spring<Float>(
+        dampingRatio = 0.62f,
+        stiffness = 390f
+    )
+
+    fun expandableSizeSpring() = spring<IntSize>(
+        dampingRatio = 0.84f,
+        stiffness = 420f
+    )
+
+    fun screenSlideSpring() = spring<IntOffset>(
+        dampingRatio = 0.92f,
+        stiffness = 440f
+    )
+
+    // Eased specs
+    fun themeColorSpec() = tween<Color>(
+        durationMillis = THEME_COLOR_MS,
+        easing = FastOutSlowInEasing
+    )
+
+    fun screenSlideTween() = tween<IntOffset>(
+        durationMillis = SCREEN_TRANSITION_MS,
+        easing = FastOutSlowInEasing
+    )
+
+    fun screenScaleTween() = tween<Float>(
+        durationMillis = SCREEN_TRANSITION_MS,
+        easing = FastOutSlowInEasing
+    )
+
+    fun contentFadeTween(durationMs: Int = CONTENT_FADE_MS) = tween<Float>(
+        durationMillis = durationMs,
+        easing = FastOutSlowInEasing
+    )
+
+    fun filterColorSpec() = tween<Color>(
+        durationMillis = FILTER_SELECT_MS,
+        easing = FastOutSlowInEasing
+    )
+
+    fun filterFloatSpec() = spring<Float>(
+        dampingRatio = 0.80f,
+        stiffness = 520f
+    )
+}
 
 @Composable
 fun rememberReducedMotionEnabled(): Boolean {
@@ -72,11 +173,17 @@ private fun readAnimatorScaleZero(context: Context): Boolean {
     }.getOrDefault(false)
 }
 
-enum class PressWeight(val compression: Float, val tilt: Float) {
-    TONAL(0f, 0f),
-    LIGHT(0.02f, 1.5f),
-    MEDIUM(0.03f, 3f),
-    HEAVY(0.035f, 5f)
+enum class PressWeight(val compression: Float, val tilt: Float, val shadeAlpha: Float) {
+    /** Minimal tonal acknowledgment without tilt (e.g. small switches/checkboxes when subtle) */
+    TONAL(0f, 0f, 0.08f),
+    /** Small localized motion for switches, checkboxes, and compact indicators */
+    SUBTLE(0.015f, 0.8f, 0.09f),
+    /** Chips, segmented pills, icon buttons, dropdown triggers, and text buttons */
+    LIGHT(0.022f, 1.8f, 0.11f),
+    /** Primary and secondary action buttons, FAB */
+    MEDIUM(0.032f, 3.2f, 0.13f),
+    /** Expense cards, balance cards, and interactive activity rows */
+    HEAVY(0.035f, 5.0f, 0.14f)
 }
 
 // Main-pass events reach the innermost surface first. Claim only the visual effect;
@@ -86,18 +193,31 @@ internal val LocalPressOwners = staticCompositionLocalOf { mutableSetOf<PointerI
 fun Modifier.elasticDirectionalPress(
     enabled: Boolean = true,
     weight: PressWeight = PressWeight.MEDIUM,
-    shape: Shape = RectangleShape
+    shape: Shape = RectangleShape,
+    highlightColor: Color = Color.Unspecified
 ): Modifier = composed {
     val owners = LocalPressOwners.current
-    val tonal = !LocalExpressiveMotionEnabled.current || weight == PressWeight.TONAL
-    val tint = MaterialTheme.colorScheme.onSurface
+    val expressive = LocalExpressiveMotionEnabled.current
+    val tonal = !expressive || weight == PressWeight.TONAL
+    val tint = if (highlightColor != Color.Unspecified) highlightColor else MaterialTheme.colorScheme.onSurface
     var pressed by remember { mutableStateOf(false) }
     var contact by remember { mutableStateOf(Offset.Zero) }
-    val depth by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
-        animationSpec = if (pressed || tonal) snap() else spring(dampingRatio = 1f, stiffness = 520f),
-        label = "surfacePress"
-    )
+
+    val depthAnim = remember { Animatable(0f) }
+    LaunchedEffect(pressed, tonal, weight) {
+        if (pressed) {
+            depthAnim.snapTo(1f)
+        } else if (tonal) {
+            depthAnim.snapTo(0f)
+        } else {
+            val spec = when (weight) {
+                PressWeight.HEAVY -> AutoSplitMotion.cardReleaseSpring()
+                else -> AutoSplitMotion.buttonReleaseSpring()
+            }
+            depthAnim.animateTo(0f, animationSpec = spec)
+        }
+    }
+
     this.pointerInput(enabled, owners) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
@@ -129,7 +249,7 @@ fun Modifier.elasticDirectionalPress(
         val outline = shape.createOutline(size, layoutDirection, this)
         val layer = obtainGraphicsLayer()
         onDrawWithContent {
-            val strength = if (pressed) 1f else depth
+            val strength = if (pressed) 1f else depthAnim.value
             if (!enabled || strength <= 0f || size.minDimension <= 0f) {
                 drawContent()
             } else if (tonal) {
@@ -143,13 +263,13 @@ fun Modifier.elasticDirectionalPress(
                 layer.scaleY = layer.scaleX
                 layer.rotationY = nx * weight.tilt * strength
                 layer.rotationX = -ny * weight.tilt * strength
-                layer.cameraDistance = size.maxDimension * 2f
+                layer.cameraDistance = size.maxDimension * 2.2f
                 layer.record {
                     this@onDrawWithContent.drawContent()
                     drawOutline(
                         outline,
                         Brush.radialGradient(
-                            listOf(tint.copy(alpha = 0.14f * strength), tint.copy(alpha = 0f)),
+                            listOf(tint.copy(alpha = weight.shadeAlpha * strength), tint.copy(alpha = 0f)),
                             center = contact,
                             radius = size.maxDimension * 0.72f
                         )
@@ -165,6 +285,7 @@ fun Modifier.elasticClickable(
     enabled: Boolean = true,
     weight: PressWeight = PressWeight.HEAVY,
     shape: Shape = RectangleShape,
+    highlightColor: Color = Color.Unspecified,
     role: Role? = null,
     onClickLabel: String? = null,
     onClick: () -> Unit
@@ -176,5 +297,36 @@ fun Modifier.elasticClickable(
         onClickLabel = onClickLabel,
         role = role,
         onClick = onClick
-    ).elasticDirectionalPress(enabled, weight, shape)
+    ).elasticDirectionalPress(
+        enabled = enabled,
+        weight = weight,
+        shape = shape,
+        highlightColor = highlightColor
+    )
+}
+
+@Composable
+fun animateThemeColor(target: Color, label: String = "themeColor"): Color {
+    val expressive = LocalExpressiveMotionEnabled.current
+    val animated by animateColorAsState(
+        targetValue = target,
+        animationSpec = if (expressive) AutoSplitMotion.themeColorSpec() else snap(),
+        label = label
+    )
+    return animated
+}
+
+@Composable
+fun animateThemeFloat(target: Float, label: String = "themeFloat"): Float {
+    val expressive = LocalExpressiveMotionEnabled.current
+    val animated by animateFloatAsState(
+        targetValue = target,
+        animationSpec = if (expressive) {
+            tween(durationMillis = AutoSplitMotion.THEME_COLOR_MS, easing = FastOutSlowInEasing)
+        } else {
+            snap()
+        },
+        label = label
+    )
+    return animated
 }

@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
 
             DisposableEffect(darkTheme) {
                 val barStyle = if (darkTheme) {
-                    SystemBarStyle.dark(AndroidColor.BLACK)
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                 }

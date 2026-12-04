@@ -4,16 +4,15 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,14 +24,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -45,6 +45,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.autosplit.app.core.motion.AutoSplitMotion
 import com.autosplit.app.core.motion.RememberForegroundShakeDetector
 import com.autosplit.app.core.motion.rememberReducedMotionEnabled
 import com.autosplit.app.data.repository.AutoSplitRepository
@@ -62,6 +63,10 @@ private const val ROUTE_ADD_EXPENSE = "add_expense?focusAmount={focusAmount}"
 private const val ROUTE_EDIT_EXPENSE = "edit_expense/{expenseId}"
 private const val ROUTE_PURCHASE_DETAIL = "purchase_detail/{expenseId}"
 private const val ROUTE_ACCOUNT = "account"
+
+private fun topLevelIndex(route: String?): Int? {
+    return TopLevelDestination.entries.firstOrNull { it.route == route }?.ordinal
+}
 
 @Composable
 fun AutoSplitAppRoot(
@@ -95,6 +100,24 @@ fun AutoSplitAppRoot(
     }
 }
 
+/**
+ * Ensures every navigation destination owns an opaque clipped surface so outgoing and incoming
+ * screens never visually bleed or mix text during transitions or predictive back gestures.
+ */
+@Composable
+private fun ScreenDestinationFrame(
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        content()
+    }
+}
+
 @Composable
 private fun AuthenticatedShell(
     viewModel: AutoSplitViewModel,
@@ -123,10 +146,16 @@ private fun AuthenticatedShell(
     val selectedDestination = TopLevelDestination.entries.firstOrNull {
         currentRoute == it.route
     }
+    var lastTopLevelDestination by remember { mutableStateOf(TopLevelDestination.HOME) }
+    if (selectedDestination != null) {
+        lastTopLevelDestination = selectedDestination
+    }
 
     fun popBackOnce() {
         val currentState = navController.currentBackStackEntry?.lifecycle?.currentState
-        if (currentState == null || currentState.isAtLeast(Lifecycle.State.STARTED)) {
+        if (navController.previousBackStackEntry != null &&
+            (currentState == null || currentState.isAtLeast(Lifecycle.State.STARTED))
+        ) {
             navController.popBackStack()
         }
     }
@@ -221,102 +250,126 @@ private fun AuthenticatedShell(
         }
     }
 
-    val slideSpring = spring<IntOffset>(
-        dampingRatio = 0.80f,
-        stiffness = Spring.StiffnessMediumLow
-    )
-    val scaleSpring = spring<Float>(
-        dampingRatio = 0.78f,
-        stiffness = Spring.StiffnessMediumLow
-    )
+    fun topLevelHorizontalEnter(fromIdx: Int, toIdx: Int): EnterTransition {
+        if (reducedMotion) return EnterTransition.None
+        val dir = if (toIdx >= fromIdx) 1 else -1
+        return slideInHorizontally(AutoSplitMotion.screenSlideTween()) { width -> dir * (width / 5) } +
+            fadeIn(AutoSplitMotion.contentFadeTween(AutoSplitMotion.SCREEN_TRANSITION_MS))
+    }
+
+    fun topLevelHorizontalExit(fromIdx: Int, toIdx: Int): ExitTransition {
+        if (reducedMotion) return ExitTransition.None
+        val dir = if (toIdx >= fromIdx) 1 else -1
+        return slideOutHorizontally(AutoSplitMotion.screenSlideTween()) { width -> -dir * (width / 7) } +
+            fadeOut(AutoSplitMotion.contentFadeTween(AutoSplitMotion.SCREEN_TRANSITION_MS - 30))
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
             startDestination = TopLevelDestination.HOME.route,
             enterTransition = {
-                if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(animationSpec = slideSpring) { it / 6 } +
-                    scaleIn(animationSpec = scaleSpring, initialScale = 0.97f)
+                val fromTab = topLevelIndex(initialState.destination.route)
+                val toTab = topLevelIndex(targetState.destination.route)
+                when {
+                    reducedMotion -> EnterTransition.None
+                    fromTab != null && toTab != null -> topLevelHorizontalEnter(fromTab, toTab)
+                    else -> slideInHorizontally(AutoSplitMotion.screenSlideTween()) { it / 5 } +
+                        fadeIn(AutoSplitMotion.contentFadeTween())
+                }
             },
             exitTransition = {
-                if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(animationSpec = slideSpring) { -it / 8 } +
-                    scaleOut(animationSpec = scaleSpring, targetScale = 0.98f)
+                val fromTab = topLevelIndex(initialState.destination.route)
+                val toTab = topLevelIndex(targetState.destination.route)
+                when {
+                    reducedMotion -> ExitTransition.None
+                    fromTab != null && toTab != null -> topLevelHorizontalExit(fromTab, toTab)
+                    else -> slideOutHorizontally(AutoSplitMotion.screenSlideTween()) { -it / 10 } +
+                        fadeOut(AutoSplitMotion.contentFadeTween())
+                }
             },
             popEnterTransition = {
-                if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(animationSpec = slideSpring) { -it / 8 } +
-                    scaleIn(animationSpec = scaleSpring, initialScale = 0.98f)
+                val fromTab = topLevelIndex(initialState.destination.route)
+                val toTab = topLevelIndex(targetState.destination.route)
+                when {
+                    reducedMotion -> EnterTransition.None
+                    fromTab != null && toTab != null -> topLevelHorizontalEnter(fromTab, toTab)
+                    else -> slideInHorizontally(AutoSplitMotion.screenSlideTween()) { -it / 10 } +
+                        fadeIn(AutoSplitMotion.contentFadeTween())
+                }
             },
             popExitTransition = {
-                if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(animationSpec = slideSpring) { it / 6 } +
-                    scaleOut(animationSpec = scaleSpring, targetScale = 0.97f)
+                val fromTab = topLevelIndex(initialState.destination.route)
+                val toTab = topLevelIndex(targetState.destination.route)
+                when {
+                    reducedMotion -> ExitTransition.None
+                    fromTab != null && toTab != null -> topLevelHorizontalExit(fromTab, toTab)
+                    else -> slideOutHorizontally(AutoSplitMotion.screenSlideTween()) { it / 4 } +
+                        fadeOut(AutoSplitMotion.contentFadeTween()) +
+                        scaleOut(AutoSplitMotion.screenScaleTween(), targetScale = 0.96f)
+                }
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
         ) {
-            composable(
-                route = TopLevelDestination.HOME.route,
-                enterTransition = { EnterTransition.None },
-                exitTransition = { ExitTransition.None }
-            ) {
-                HomeScreen(
-                    homeState = homeState,
-                    selectedPeriod = selectedPeriod,
-                    periodOffset = periodOffset,
-                    syncBannerState = syncBannerState,
-                    onSelectPeriod = viewModel::selectPeriod,
-                    onShiftPeriod = viewModel::shiftPeriodOffset,
-                    onRetry = viewModel::refreshHomeForCurrentPeriod,
-                    onDismissSyncBanner = viewModel::dismissSyncBanner,
-                    onSignInAgain = viewModel::signOut,
-                    onOpenAccount = { navController.navigate(ROUTE_ACCOUNT) },
-                    onOpenExpenseDetail = { expenseId ->
-                        navController.navigate("purchase_detail/$expenseId")
-                    }
-                )
+            composable(route = TopLevelDestination.HOME.route) {
+                ScreenDestinationFrame {
+                    HomeScreen(
+                        homeState = homeState,
+                        selectedPeriod = selectedPeriod,
+                        periodOffset = periodOffset,
+                        syncBannerState = syncBannerState,
+                        onSelectPeriod = viewModel::selectPeriod,
+                        onShiftPeriod = viewModel::shiftPeriodOffset,
+                        onRetry = viewModel::refreshHomeForCurrentPeriod,
+                        onDismissSyncBanner = viewModel::dismissSyncBanner,
+                        onSignInAgain = viewModel::signOut,
+                        onOpenAccount = {
+                            navController.navigate(ROUTE_ACCOUNT) { launchSingleTop = true }
+                        },
+                        onOpenExpenseDetail = { expenseId ->
+                            navController.navigate("purchase_detail/$expenseId") { launchSingleTop = true }
+                        }
+                    )
+                }
             }
 
-            composable(
-                route = TopLevelDestination.ACTIVITY.route,
-                enterTransition = { EnterTransition.None },
-                exitTransition = { ExitTransition.None }
-            ) {
+            composable(route = TopLevelDestination.ACTIVITY.route) {
                 LaunchedEffect(Unit) {
                     viewModel.retrySyncOrLoad()
                 }
-                ActivityScreen(
-                    activityState = activityState,
-                    syncBannerState = syncBannerState,
-                    onRetry = viewModel::retrySyncOrLoad,
-                    onDismissSyncBanner = viewModel::dismissSyncBanner,
-                    onSignInAgain = viewModel::signOut,
-                    onOpenExpenseDetail = { expenseId ->
-                        navController.navigate("purchase_detail/$expenseId")
-                    },
-                    onEditExpense = { editId ->
-                        navController.navigate("edit_expense/$editId")
-                    },
-                    onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt
-                )
+                ScreenDestinationFrame {
+                    ActivityScreen(
+                        activityState = activityState,
+                        syncBannerState = syncBannerState,
+                        onRetry = viewModel::retrySyncOrLoad,
+                        onDismissSyncBanner = viewModel::dismissSyncBanner,
+                        onSignInAgain = viewModel::signOut,
+                        onOpenExpenseDetail = { expenseId ->
+                            navController.navigate("purchase_detail/$expenseId") { launchSingleTop = true }
+                        },
+                        onEditExpense = { editId ->
+                            navController.navigate("edit_expense/$editId") { launchSingleTop = true }
+                        },
+                        onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt
+                    )
+                }
             }
 
-            composable(
-                route = TopLevelDestination.BALANCES.route,
-                enterTransition = { EnterTransition.None },
-                exitTransition = { ExitTransition.None }
-            ) {
+            composable(route = TopLevelDestination.BALANCES.route) {
                 LaunchedEffect(Unit) {
                     viewModel.retrySyncOrLoad()
                 }
-                BalancesScreen(
-                    balancesState = balancesState,
-                    onRetry = viewModel::retrySyncOrLoad,
-                    onReportUpiSettlementPaid = viewModel::reportUpiSettlementPaid,
-                    onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt,
-                    onStartCashfreeSettlement = viewModel::startCashfreeSettlement
-                )
+                ScreenDestinationFrame {
+                    BalancesScreen(
+                        balancesState = balancesState,
+                        onRetry = viewModel::retrySyncOrLoad,
+                        onReportUpiSettlementPaid = viewModel::reportUpiSettlementPaid,
+                        onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt,
+                        onStartCashfreeSettlement = viewModel::startCashfreeSettlement
+                    )
+                }
             }
 
             composable(
@@ -324,19 +377,21 @@ private fun AuthenticatedShell(
                 arguments = listOf(navArgument("expenseId") { type = NavType.StringType })
             ) { entry ->
                 val expenseId = entry.arguments?.getString("expenseId").orEmpty()
-                PurchaseDetailScreen(
-                    ledgerState = ledgerState,
-                    expenseId = expenseId,
-                    onBack = ::popBackOnce,
-                    onRetryLoad = viewModel::retrySyncOrLoad,
-                    onEditExpense = { editId ->
-                        navController.navigate("edit_expense/$editId")
-                    },
-                    onDeleteExpense = viewModel::deleteExpense,
-                    onDeleted = ::popBackOnce,
-                    onRetryFailedExpense = viewModel::retryFailedExpense,
-                    onDiscardFailedExpense = viewModel::discardFailedExpense
-                )
+                ScreenDestinationFrame {
+                    PurchaseDetailScreen(
+                        ledgerState = ledgerState,
+                        expenseId = expenseId,
+                        onBack = ::popBackOnce,
+                        onRetryLoad = viewModel::retrySyncOrLoad,
+                        onEditExpense = { editId ->
+                            navController.navigate("edit_expense/$editId") { launchSingleTop = true }
+                        },
+                        onDeleteExpense = viewModel::deleteExpense,
+                        onDeleted = ::popBackOnce,
+                        onRetryFailedExpense = viewModel::retryFailedExpense,
+                        onDiscardFailedExpense = viewModel::discardFailedExpense
+                    )
+                }
             }
 
             composable(
@@ -347,28 +402,40 @@ private fun AuthenticatedShell(
                         defaultValue = false
                     }
                 ),
+                // Scale + fade keeps the bottom Save CTA safely above the Android system gesture area
+                // throughout the entire transition instead of translating through navigation bars.
                 enterTransition = {
                     if (reducedMotion) EnterTransition.None
-                    else slideInVertically(animationSpec = slideSpring) { it } +
-                        scaleIn(animationSpec = scaleSpring, initialScale = 0.92f)
+                    else fadeIn(AutoSplitMotion.contentFadeTween(210)) +
+                        scaleIn(AutoSplitMotion.screenScaleTween(), initialScale = 0.96f)
+                },
+                exitTransition = {
+                    if (reducedMotion) ExitTransition.None
+                    else fadeOut(AutoSplitMotion.contentFadeTween(180))
+                },
+                popEnterTransition = {
+                    if (reducedMotion) EnterTransition.None
+                    else fadeIn(AutoSplitMotion.contentFadeTween(210))
                 },
                 popExitTransition = {
                     if (reducedMotion) ExitTransition.None
-                    else slideOutVertically(animationSpec = slideSpring) { it } +
-                        scaleOut(animationSpec = scaleSpring, targetScale = 0.92f)
+                    else fadeOut(AutoSplitMotion.contentFadeTween(190)) +
+                        scaleOut(AutoSplitMotion.screenScaleTween(), targetScale = 0.96f)
                 }
             ) { entry ->
                 val focusAmount = entry.arguments?.getBoolean("focusAmount") ?: false
-                AddExpenseScreen(
-                    ledgerState = ledgerState,
-                    editingExpenseId = null,
-                    focusAmountOnEntry = focusAmount,
-                    shakePulseTrigger = shakePulseTrigger,
-                    onBack = ::popBackOnce,
-                    onRetryLoad = viewModel::retrySyncOrLoad,
-                    onSaveExpense = viewModel::saveExpense,
-                    onSaved = ::popBackOnce
-                )
+                ScreenDestinationFrame {
+                    AddExpenseScreen(
+                        ledgerState = ledgerState,
+                        editingExpenseId = null,
+                        focusAmountOnEntry = focusAmount,
+                        shakePulseTrigger = shakePulseTrigger,
+                        onBack = ::popBackOnce,
+                        onRetryLoad = viewModel::retrySyncOrLoad,
+                        onSaveExpense = viewModel::saveExpense,
+                        onSaved = ::popBackOnce
+                    )
+                }
             }
 
             composable(
@@ -376,62 +443,89 @@ private fun AuthenticatedShell(
                 arguments = listOf(navArgument("expenseId") { type = NavType.StringType })
             ) { entry ->
                 val expenseId = entry.arguments?.getString("expenseId").orEmpty()
-                AddExpenseScreen(
-                    ledgerState = ledgerState,
-                    editingExpenseId = expenseId,
-                    onBack = ::popBackOnce,
-                    onRetryLoad = viewModel::retrySyncOrLoad,
-                    onSaveExpense = viewModel::saveExpense,
-                    onEditExpense = viewModel::editExpense,
-                    onDeleteExpense = viewModel::deleteExpense,
-                    onSaved = ::popBackOnce,
-                    onDeleted = { popPastDeletedExpense(expenseId) }
-                )
+                ScreenDestinationFrame {
+                    AddExpenseScreen(
+                        ledgerState = ledgerState,
+                        editingExpenseId = expenseId,
+                        onBack = ::popBackOnce,
+                        onRetryLoad = viewModel::retrySyncOrLoad,
+                        onSaveExpense = viewModel::saveExpense,
+                        onEditExpense = viewModel::editExpense,
+                        onDeleteExpense = viewModel::deleteExpense,
+                        onSaved = ::popBackOnce,
+                        onDeleted = { popPastDeletedExpense(expenseId) }
+                    )
+                }
             }
 
-            composable(ROUTE_ACCOUNT) {
+            composable(route = ROUTE_ACCOUNT) {
                 LaunchedEffect(Unit) {
                     viewModel.retrySyncOrLoad()
                 }
-                AccountScreen(
-                    ledgerState = ledgerState,
-                    session = session,
-                    updateCheckState = updateCheckState,
-                    onBack = ::popBackOnce,
-                    onRetryLoad = viewModel::retrySyncOrLoad,
-                    onSavePaymentDetails = viewModel::updateMyPaymentDetails,
-                    onToggleRentReminders = viewModel::setRentRemindersEnabled,
-                    onToggleShakeToAdd = viewModel::setShakeToAddEnabled,
-                    onSelectDarkTheme = viewModel::setDarkTheme,
-                    onMarkMyRentPaid = viewModel::markMyRentPaid,
-                    onChangePassword = viewModel::changePassword,
-                    onCheckForUpdate = viewModel::checkForUpdate,
-                    onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
-                    onSignOut = viewModel::signOut
-                )
+                ScreenDestinationFrame {
+                    AccountScreen(
+                        ledgerState = ledgerState,
+                        session = session,
+                        updateCheckState = updateCheckState,
+                        onBack = ::popBackOnce,
+                        onRetryLoad = viewModel::retrySyncOrLoad,
+                        onSavePaymentDetails = viewModel::updateMyPaymentDetails,
+                        onToggleRentReminders = viewModel::setRentRemindersEnabled,
+                        onToggleShakeToAdd = viewModel::setShakeToAddEnabled,
+                        onSelectDarkTheme = viewModel::setDarkTheme,
+                        onMarkMyRentPaid = viewModel::markMyRentPaid,
+                        onChangePassword = viewModel::changePassword,
+                        onCheckForUpdate = viewModel::checkForUpdate,
+                        onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                        onSignOut = viewModel::signOut
+                    )
+                }
             }
         }
 
-        if (selectedDestination != null) {
+        AnimatedVisibility(
+            visible = selectedDestination != null,
+            enter = if (reducedMotion) EnterTransition.None else {
+                fadeIn(AutoSplitMotion.contentFadeTween(180)) +
+                    scaleIn(AutoSplitMotion.screenScaleTween(), initialScale = 0.95f)
+            },
+            exit = if (reducedMotion) ExitTransition.None else {
+                fadeOut(AutoSplitMotion.contentFadeTween(140)) +
+                    scaleOut(AutoSplitMotion.screenScaleTween(), targetScale = 0.95f)
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(
+                    end = AutoSplitSpacing.ScreenHorizontal,
+                    bottom = AutoSplitSpacing.FloatingBarHeight +
+                        AutoSplitSpacing.FloatingBarBottomMargin +
+                        14.dp
+                )
+        ) {
             FloatingAddExpenseButton(
                 onClick = {
                     navController.navigate("add_expense?focusAmount=false") {
                         launchSingleTop = true
                     }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(
-                        end = AutoSplitSpacing.ScreenHorizontal,
-                        bottom = AutoSplitSpacing.FloatingBarHeight +
-                            AutoSplitSpacing.FloatingBarBottomMargin +
-                            14.dp
-                    )
+                }
             )
+        }
 
+        AnimatedVisibility(
+            visible = selectedDestination != null,
+            enter = if (reducedMotion) EnterTransition.None else {
+                fadeIn(AutoSplitMotion.contentFadeTween(180)) +
+                    scaleIn(AutoSplitMotion.screenScaleTween(), initialScale = 0.96f)
+            },
+            exit = if (reducedMotion) ExitTransition.None else {
+                fadeOut(AutoSplitMotion.contentFadeTween(140)) +
+                    scaleOut(AutoSplitMotion.screenScaleTween(), targetScale = 0.96f)
+            },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
             FloatingBottomNavigationBar(
-                selectedDestination = selectedDestination,
+                selectedDestination = selectedDestination ?: lastTopLevelDestination,
                 onSelectDestination = { destination ->
                     if (destination != selectedDestination) {
                         navController.navigate(destination.route) {
@@ -442,8 +536,7 @@ private fun AuthenticatedShell(
                             restoreState = true
                         }
                     }
-                },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                }
             )
         }
     }

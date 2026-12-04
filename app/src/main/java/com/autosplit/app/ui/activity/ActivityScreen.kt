@@ -1,5 +1,9 @@
 package com.autosplit.app.ui.activity
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -19,20 +24,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import com.autosplit.app.core.ui.PressIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
-import com.autosplit.app.core.ui.PressTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import com.autosplit.app.core.motion.elasticDirectionalPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.autosplit.app.core.currency.PaiseMath
+import com.autosplit.app.core.motion.AutoSplitMotion
 import com.autosplit.app.core.motion.PressWeight
 import com.autosplit.app.core.motion.elasticClickable
 import com.autosplit.app.core.time.PeriodFilter
@@ -52,7 +51,10 @@ import com.autosplit.app.core.time.SpendingPeriod
 import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
 import com.autosplit.app.core.ui.LedgerErrorCard
+import com.autosplit.app.core.ui.PressIconButton
+import com.autosplit.app.core.ui.PressTextButton
 import com.autosplit.app.core.ui.SpringButton
+import com.autosplit.app.core.ui.SpringFilterChip
 import com.autosplit.app.core.ui.SpringOutlinedButton
 import com.autosplit.app.core.ui.SyncStatusBadge
 import com.autosplit.app.data.repository.SyncBannerState
@@ -118,8 +120,6 @@ fun ActivityScreen(
                 .widthIn(max = AutoSplitSpacing.MaxContentWidth)
                 .fillMaxSize(),
             contentPadding = PaddingValues(
-                start = AutoSplitSpacing.ScreenHorizontal,
-                end = AutoSplitSpacing.ScreenHorizontal,
                 top = 14.dp,
                 bottom = AutoSplitSpacing.ListBottomClearance
             ),
@@ -127,7 +127,9 @@ fun ActivityScreen(
         ) {
             item(key = "activity_header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AutoSplitSpacing.ScreenHorizontal),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -158,34 +160,29 @@ fun ActivityScreen(
             }
 
             item(key = "activity_filters") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(ActivityTypeFilter.entries) { option ->
-                            val selected = option == typeFilter
-                            FilterChip(
-                                modifier = Modifier.elasticDirectionalPress(weight = PressWeight.LIGHT, shape = FilterChipDefaults.shape),
-                                selected = selected,
-                                onClick = { typeFilter = option },
-                                label = { Text(option.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                val filterRowPadding = PaddingValues(horizontal = AutoSplitSpacing.ScreenHorizontal)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    LazyRow(
+                        contentPadding = filterRowPadding,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(ActivityTypeFilter.entries, key = { it.name }) { option ->
+                            SpringFilterChip(
+                                label = option.label,
+                                selected = option == typeFilter,
+                                onClick = { typeFilter = option }
                             )
                         }
                     }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(ActivityDateFilter.entries) { option ->
-                            val selected = option == dateFilter
-                            FilterChip(
-                                modifier = Modifier.elasticDirectionalPress(weight = PressWeight.LIGHT, shape = FilterChipDefaults.shape),
-                                selected = selected,
-                                onClick = { dateFilter = option },
-                                label = { Text(option.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                    LazyRow(
+                        contentPadding = filterRowPadding,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(ActivityDateFilter.entries, key = { it.name }) { option ->
+                            SpringFilterChip(
+                                label = option.label,
+                                selected = option == dateFilter,
+                                onClick = { dateFilter = option }
                             )
                         }
                     }
@@ -199,11 +196,13 @@ fun ActivityScreen(
                     else -> ""
                 }
                 item(key = "activity_sync_banner") {
-                    PressCard(
+                    Surface(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = AutoSplitSpacing.ScreenHorizontal)
                     ) {
                         Row(
                             modifier = Modifier
@@ -237,8 +236,10 @@ fun ActivityScreen(
             when (activityState) {
                 is LoadState.Loading -> {
                     item(key = "activity_loading") {
-                        PressCard(
-                            modifier = Modifier.fillMaxWidth(),
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = AutoSplitSpacing.ScreenHorizontal),
                             shape = MaterialTheme.shapes.medium,
                             color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
@@ -257,7 +258,8 @@ fun ActivityScreen(
                         LedgerErrorCard(
                             title = "Could not load activity",
                             message = activityState.message,
-                            onRetry = onRetry
+                            onRetry = onRetry,
+                            modifier = Modifier.padding(horizontal = AutoSplitSpacing.ScreenHorizontal)
                         )
                     }
                 }
@@ -300,18 +302,50 @@ fun ActivityScreen(
 
                     if (filteredEntries.isEmpty()) {
                         item(key = "activity_empty") {
-                            PressCard(
-                                modifier = Modifier.fillMaxWidth(),
+                            val hasActiveFilters = typeFilter != ActivityTypeFilter.ALL ||
+                                dateFilter != ActivityDateFilter.ALL_TIME
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .padding(horizontal = AutoSplitSpacing.ScreenHorizontal),
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
-                                Text(
-                                    text = if (data.entries.isEmpty()) "No activity yet" else "No matching activity",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(18.dp)
-                                )
+                                AnimatedContent(
+                                    targetState = data.entries.isEmpty(),
+                                    transitionSpec = {
+                                        fadeIn(AutoSplitMotion.contentFadeTween()) togetherWith
+                                            fadeOut(AutoSplitMotion.contentFadeTween(120))
+                                    },
+                                    label = "activityEmptyFade"
+                                ) { completelyEmpty ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (completelyEmpty) "No activity yet" else "No matching activity",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (!completelyEmpty && hasActiveFilters) {
+                                            PressTextButton(
+                                                onClick = {
+                                                    typeFilter = ActivityTypeFilter.ALL
+                                                    dateFilter = ActivityDateFilter.ALL_TIME
+                                                }
+                                            ) {
+                                                Text("Reset filters")
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -319,20 +353,26 @@ fun ActivityScreen(
                             items = filteredEntries,
                             key = { it.id }
                         ) { entry ->
-                            when (entry) {
-                                is ActivityEntry.Purchase -> PurchaseActivityCard(
-                                    entry = entry,
-                                    membersById = data.membersById,
-                                    signedInMemberId = data.signedInMemberId,
-                                    onClick = { onOpenExpenseDetail(entry.expense.id) },
-                                    onDirectEdit = { onEditExpense(entry.expense.id) }
-                                )
-                                is ActivityEntry.Repayment -> RepaymentActivityCard(
-                                    entry = entry,
-                                    membersById = data.membersById,
-                                    signedInMemberId = data.signedInMemberId,
-                                    onClick = { selectedRepayment = entry }
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .animateItem()
+                                    .padding(horizontal = AutoSplitSpacing.ScreenHorizontal)
+                            ) {
+                                when (entry) {
+                                    is ActivityEntry.Purchase -> PurchaseActivityCard(
+                                        entry = entry,
+                                        membersById = data.membersById,
+                                        signedInMemberId = data.signedInMemberId,
+                                        onClick = { onOpenExpenseDetail(entry.expense.id) },
+                                        onDirectEdit = { onEditExpense(entry.expense.id) }
+                                    )
+                                    is ActivityEntry.Repayment -> RepaymentActivityCard(
+                                        entry = entry,
+                                        membersById = data.membersById,
+                                        signedInMemberId = data.signedInMemberId,
+                                        onClick = { selectedRepayment = entry }
+                                    )
+                                }
                             }
                         }
                     }
@@ -354,6 +394,7 @@ fun ActivityScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(horizontal = AutoSplitSpacing.ScreenHorizontal)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)

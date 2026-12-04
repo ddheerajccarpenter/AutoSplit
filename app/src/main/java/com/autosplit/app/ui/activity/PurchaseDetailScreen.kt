@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -24,7 +25,6 @@ import com.autosplit.app.core.ui.PressIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
 import com.autosplit.app.core.ui.PressTextButton
 import androidx.compose.runtime.Composable
@@ -135,6 +135,7 @@ fun PurchaseDetailScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Surface(color = MaterialTheme.colorScheme.background) {
                 Column(
@@ -228,7 +229,7 @@ fun PurchaseDetailScreen(
                                 )
                             }
 
-                            PressCard(
+                            Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -268,7 +269,7 @@ fun PurchaseDetailScreen(
                             }
 
                             if (expense.syncStatus == SyncStatus.SYNC_FAILED) {
-                                PressCard(
+                                Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -311,7 +312,7 @@ fun PurchaseDetailScreen(
                             }
 
                             if (expense.conflictInfo != null) {
-                                PressCard(
+                                Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -339,7 +340,7 @@ fun PurchaseDetailScreen(
                                 }
                             }
 
-                            PressCard(
+                            Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier.fillMaxWidth()
@@ -374,7 +375,7 @@ fun PurchaseDetailScreen(
                             }
 
                             if (expense.editHistory.isNotEmpty()) {
-                                PressCard(
+                                Surface(
                                     shape = RoundedCornerShape(18.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     modifier = Modifier.fillMaxWidth()

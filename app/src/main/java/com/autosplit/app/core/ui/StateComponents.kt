@@ -1,35 +1,54 @@
 package com.autosplit.app.core.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.contentColorFor
-import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.autosplit.app.core.motion.AutoSplitMotion
 import com.autosplit.app.core.motion.PressWeight
+import com.autosplit.app.core.motion.elasticClickable
 import com.autosplit.app.core.motion.elasticDirectionalPress
 import com.autosplit.app.domain.model.SyncStatus
+import com.autosplit.app.ui.theme.LocalExpressiveMotionEnabled
 
 @Composable
 fun SpringButton(
@@ -46,7 +65,8 @@ fun SpringButton(
         modifier = modifier.elasticDirectionalPress(
             enabled = enabled,
             weight = PressWeight.MEDIUM,
-            shape = shape
+            shape = shape,
+            highlightColor = colors.contentColor
         ),
         enabled = enabled,
         shape = shape,
@@ -107,6 +127,10 @@ fun PressTextButton(
     ) { content() }
 }
 
+/**
+ * Interactive card surface with touch-to-bump directional press feedback.
+ * Use plain [Surface] for non-interactive display/section cards.
+ */
 @Composable
 fun PressCard(
     shape: Shape,
@@ -114,16 +138,215 @@ fun PressCard(
     modifier: Modifier = Modifier,
     contentColor: Color = contentColorFor(color),
     border: BorderStroke? = null,
+    onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
+    val interactiveModifier = if (onClick != null) {
+        modifier.elasticClickable(
+            weight = PressWeight.HEAVY,
+            shape = shape,
+            highlightColor = contentColor,
+            onClick = onClick
+        )
+    } else {
+        modifier.elasticDirectionalPress(
+            weight = PressWeight.HEAVY,
+            shape = shape,
+            highlightColor = contentColor
+        )
+    }
     Surface(
-        modifier = modifier.elasticDirectionalPress(weight = PressWeight.HEAVY, shape = shape),
+        modifier = interactiveModifier,
         shape = shape,
         color = color,
         contentColor = contentColor,
         border = border,
         content = content
     )
+}
+
+/**
+ * Accessible, scroll-safe filter chip whose touch-to-bump highlight conforms strictly
+ * to the visible chip shape while preserving a >= 48dp minimum touch target height.
+ */
+@Composable
+fun SpringFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val expressive = LocalExpressiveMotionEnabled.current
+    val chipShape = RoundedCornerShape(12.dp)
+    val colorSpec = if (expressive) AutoSplitMotion.filterColorSpec() else snap()
+
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        animationSpec = colorSpec,
+        label = "filterChipBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = colorSpec,
+        label = "filterChipFg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = colorSpec,
+        label = "filterChipBorder"
+    )
+
+    Box(
+        modifier = modifier.heightIn(min = 48.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = chipShape,
+            color = containerColor,
+            contentColor = contentColor,
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier
+                .heightIn(min = 36.dp)
+                .semantics { this.selected = selected }
+                .elasticClickable(
+                    weight = PressWeight.LIGHT,
+                    shape = chipShape,
+                    highlightColor = contentColor,
+                    role = Role.Tab,
+                    onClick = onClick
+                )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = selected,
+                    enter = if (expressive) {
+                        fadeIn(AutoSplitMotion.contentFadeTween(140)) +
+                            scaleIn(AutoSplitMotion.buttonReleaseSpring(), initialScale = 0.7f)
+                    } else {
+                        androidx.compose.animation.EnterTransition.None
+                    },
+                    exit = if (expressive) {
+                        fadeOut(AutoSplitMotion.contentFadeTween(110)) +
+                            scaleOut(AutoSplitMotion.buttonReleaseSpring(), targetScale = 0.7f)
+                    } else {
+                        androidx.compose.animation.ExitTransition.None
+                    }
+                ) {
+                    FaIcon(
+                        icon = FaSolidIcon.CHECK,
+                        contentDescription = null,
+                        size = 11.dp,
+                        tint = contentColor
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shared segmented pill selector with smooth color transition and touch-to-bump per segment.
+ */
+@Composable
+fun <T> SpringSegmentedControl(
+    options: List<T>,
+    selectedOption: T,
+    optionLabel: (T) -> String,
+    onSelectOption: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    border: BorderStroke? = null
+) {
+    val expressive = LocalExpressiveMotionEnabled.current
+    val pillShape = RoundedCornerShape(50)
+    val colorSpec = if (expressive) AutoSplitMotion.filterColorSpec() else snap()
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = pillShape,
+        color = containerColor,
+        border = border
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            options.forEach { option ->
+                val isSelected = option == selectedOption
+                val segBg by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = colorSpec,
+                    label = "segmentBg"
+                )
+                val segFg by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    animationSpec = colorSpec,
+                    label = "segmentFg"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .semantics { selected = isSelected }
+                        .elasticClickable(
+                            weight = PressWeight.LIGHT,
+                            shape = pillShape,
+                            highlightColor = segFg,
+                            role = Role.Tab,
+                            onClick = { onSelectOption(option) }
+                        )
+                        .clip(pillShape)
+                        .background(segBg)
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = optionLabel(option),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = segFg,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -191,7 +414,7 @@ fun LedgerErrorCard(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    PressCard(
+    Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.errorContainer,
