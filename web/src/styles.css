@@ -31,7 +31,11 @@ body {
 .app-shell {
   max-width: 640px;
   margin: 0 auto;
-  padding: 20px 16px 110px;
+  padding: 20px 16px 116px;
+}
+
+.desktop-rail {
+  display: none;
 }
 
 .wordmark-row {
@@ -39,6 +43,7 @@ body {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 4px;
+  gap: 8px;
 }
 
 .wordmark {
@@ -119,6 +124,23 @@ body {
   margin-top: 10px;
 }
 
+.clickable-card {
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+
+.clickable-card:hover {
+  border-color: var(--sage);
+}
+
+.clickable-card:active {
+  transform: scale(0.99);
+}
+
 .row-between {
   display: flex;
   justify-content: space-between;
@@ -139,10 +161,14 @@ body {
 .btn {
   border: none;
   border-radius: 999px;
-  padding: 12px 18px;
+  padding: 11px 16px;
   font-weight: 600;
   cursor: pointer;
   font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 .btn-primary {
@@ -167,12 +193,53 @@ body {
   color: var(--ink);
 }
 
+.icon-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 999px;
+}
+
 .error-box {
   background: var(--error-bg);
   color: var(--error-ink);
   border-radius: 14px;
   padding: 14px;
   margin: 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sync-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-low);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.floating-fab {
+  position: fixed;
+  right: 16px;
+  bottom: 84px;
+  width: 54px;
+  height: 54px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background: rgba(197, 213, 198, 0.92);
+  backdrop-filter: blur(12px);
+  color: var(--on-sage-pill);
+  font-size: 20px;
+  cursor: pointer;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.14);
+  display: grid;
+  place-items: center;
+  z-index: 20;
 }
 
 .floating-nav {
@@ -188,8 +255,9 @@ body {
   border-radius: 28px;
   padding: 6px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
+  z-index: 15;
 }
 
 .nav-item {
@@ -200,7 +268,7 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
@@ -210,4 +278,90 @@ body {
 .nav-item.active {
   background: var(--sage-pill);
   color: var(--on-sage-pill);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 26, 22, 0.36);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 16px;
+  z-index: 40;
+}
+
+.detail-sheet {
+  width: min(560px, 100%);
+  max-height: 85vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border-radius: 24px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.2);
+}
+
+.desktop-grid {
+  display: block;
+}
+
+@media (min-width: 768px) {
+  .app-shell {
+    max-width: 1120px;
+    padding: 28px 24px 48px;
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 28px;
+    align-items: start;
+  }
+
+  .desktop-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    position: sticky;
+    top: 24px;
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    border-radius: 24px;
+    padding: 16px;
+  }
+
+  .rail-item {
+    border: none;
+    background: transparent;
+    border-radius: 14px;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .rail-item.active {
+    background: var(--sage-pill);
+    color: var(--on-sage-pill);
+  }
+
+  .desktop-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .floating-nav,
+  .floating-fab {
+    display: none;
+  }
+
+  .modal-backdrop {
+    align-items: center;
+  }
 }

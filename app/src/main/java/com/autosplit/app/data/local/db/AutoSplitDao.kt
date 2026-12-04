@@ -17,7 +17,7 @@ interface AutoSplitDao {
     fun observeMembers(ownerUserId: String, householdId: String): Flow<List<MemberEntity>>
 
     @Transaction
-    @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY purchaseDateIso DESC, createdAtMillis DESC")
+    @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY purchaseDateIso DESC, createdAtMillis DESC, id ASC")
     fun observeExpensesWithShares(ownerUserId: String, householdId: String): Flow<List<ExpenseWithShares>>
 
     @Query("SELECT * FROM repayments_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY createdAtMillis DESC")
@@ -34,6 +34,15 @@ interface AutoSplitDao {
 
     @Query("SELECT * FROM queued_operations_v2 WHERE originatingUserId = :originatingUserId ORDER BY createdAtMillis ASC")
     suspend fun getQueuedOperationsForUser(originatingUserId: String): List<QueuedOperationEntity>
+
+    @Query("SELECT * FROM queued_operations_v2 WHERE originatingUserId = :originatingUserId AND isBlocked = 0 ORDER BY createdAtMillis ASC")
+    suspend fun getUnblockedQueuedOperationsForUser(originatingUserId: String): List<QueuedOperationEntity>
+
+    @Query("SELECT * FROM sync_cursors_v3 WHERE cacheKey = :cacheKey LIMIT 1")
+    suspend fun getSyncCursor(cacheKey: String): SyncCursorEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncCursor(cursor: SyncCursorEntity)
 
     @Transaction
     @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND id = :expenseId LIMIT 1")
@@ -78,8 +87,20 @@ interface AutoSplitDao {
     @Query("UPDATE queued_operations_v2 SET lastError = :lastError WHERE operationId = :operationId")
     suspend fun updateQueuedOperationError(operationId: String, lastError: String?)
 
+    @Query("UPDATE queued_operations_v2 SET isBlocked = 1, lastError = :lastError WHERE operationId = :operationId")
+    suspend fun markQueuedOperationBlocked(operationId: String, lastError: String?)
+
+    @Query("UPDATE queued_operations_v2 SET isBlocked = 0, lastError = NULL WHERE operationId = :operationId")
+    suspend fun unblockQueuedOperation(operationId: String)
+
     @Query("DELETE FROM queued_operations_v2 WHERE operationId = :operationId")
     suspend fun deleteQueuedOperation(operationId: String)
+
+    @Query("DELETE FROM expenses_v2 WHERE cacheKey = :cacheKey")
+    suspend fun deleteExpenseByCacheKey(cacheKey: String)
+
+    @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND clientOperationId = :clientOperationId LIMIT 1")
+    suspend fun getExpenseByOperationId(ownerUserId: String, clientOperationId: String): ExpenseEntity?
 
     @Query("UPDATE expenses_v2 SET syncStatus = :syncStatus, syncError = :syncError, conflictJson = :conflictJson WHERE cacheKey = :cacheKey")
     suspend fun updateExpenseSyncState(cacheKey: String, syncStatus: String, syncError: String?, conflictJson: String?)
@@ -216,6 +237,132 @@ interface AutoSplitDao {
                 if (history.isNotEmpty()) upsertEditHistory(history)
             }
         }
+
+        deleteSyncedRepaymentsForOwner(household.ownerUserId, household.id)
+        remoteRepayments.forEach { rep ->
+            if (rep.id !in pendingIds) {
+                upsertRepayment(rep)
+            }
+        }
+
+        remoteRentStatuses.forEach { rent ->
+            if (rent.cacheKey !in pendingIds) {
+                upsertRentStatus(rent)
+            }
+        }
+    }
+
+    /**
+     * Merges a server-acknowledged purchase into the existing local Room row using its
+     * stable record identity ([ExpenseEntity.cacheKey]) without creating a second copy.
+     */
+    @Transaction
+    suspend fun mergeCommittedExpenseAtomic(
+        operationId: String,
+        committed: ExpenseEntity,
+        shares: List<ExpenseShareEntity>
+    ) {
+        val existingByOp = getExpenseByOperationId(committed.ownerUserId, committed.clientOperationId)
+        if (existingByOp != null && existingByOp.cacheKey != committed.cacheKey) {
+            deleteExpenseByCacheKey(existingByOp.cacheKey)
+        }
+        upsertExpense(committed)
+        deleteSharesForExpense(committed.cacheKey)
+        insertExpenseShares(shares)
+        deleteQueuedOperation(operationId)
+    }
+
+    @Transaction
+    suspend fun markExpenseSyncRejectedAtomic(
+        operationId: String,
+        cacheKey: String,
+        errorMessage: String,
+        conflictJson: String?
+    ) {
+        markQueuedOperationBlocked(operationId, errorMessage)
+        updateExpenseSyncState(
+            cacheKey = cacheKey,
+            syncStatus = "SYNC_FAILED",
+            syncError = errorMessage,
+            conflictJson = conflictJson
+        )
+    }
+
+    @Transaction
+    suspend fun resetQueuedExpenseForRetryAtomic(
+        operationId: String,
+        cacheKey: String
+    ) {
+        unblockQueuedOperation(operationId)
+        updateExpenseSyncState(
+            cacheKey = cacheKey,
+            syncStatus = "WAITING_TO_SYNC",
+            syncError = null,
+            conflictJson = null
+        )
+    }
+
+    @Transaction
+    suspend fun discardPendingExpenseAtomic(
+        operationId: String,
+        cacheKey: String
+    ) {
+        deleteQueuedOperation(operationId)
+        deleteExpenseByCacheKey(cacheKey)
+    }
+
+    /**
+     * Commits one page of downloaded expenses alongside the monotonic cursor in a single
+     * Room transaction so interrupted multi-page syncs resume cleanly from the last committed cursor.
+     */
+    @Transaction
+    suspend fun applyExpensePageWithCursorAtomic(
+        ownerUserId: String,
+        householdId: String,
+        cursorCacheKey: String,
+        newCursorSeq: Long,
+        expensesPage: List<Triple<ExpenseEntity, List<ExpenseShareEntity>, List<ExpenseEditHistoryEntity>>>
+    ) {
+        val pendingIds = getQueuedOperationsForUser(ownerUserId)
+            .map { it.targetRecordId }
+            .toSet()
+
+        expensesPage.forEach { (exp, shares, history) ->
+            if (exp.id !in pendingIds) {
+                upsertExpense(exp)
+                deleteSharesForExpense(exp.cacheKey)
+                insertExpenseShares(shares)
+                if (history.isNotEmpty()) upsertEditHistory(history)
+            }
+        }
+        upsertSyncCursor(
+            SyncCursorEntity(
+                cacheKey = cursorCacheKey,
+                ownerUserId = ownerUserId,
+                householdId = householdId,
+                lastExpenseSeq = newCursorSeq
+            )
+        )
+    }
+
+    /**
+     * Reconciles household metadata, members, repayments, and rent status without wiping
+     * synced expenses cached across incremental cursor pages.
+     */
+    @Transaction
+    suspend fun reconcileHouseholdMetadataAndAuxiliary(
+        household: HouseholdEntity,
+        members: List<MemberEntity>,
+        remoteRepayments: List<RepaymentEntity>,
+        remoteRentStatuses: List<MonthlyRentStatusEntity>
+    ) {
+        upsertHousehold(household)
+        deleteMembersForOwner(household.ownerUserId, household.id)
+        upsertMembers(members)
+
+        val pendingIds = getQueuedOperationsForUser(household.ownerUserId)
+            .map { it.targetRecordId }
+            .toSet()
 
         deleteSyncedRepaymentsForOwner(household.ownerUserId, household.id)
         remoteRepayments.forEach { rep ->

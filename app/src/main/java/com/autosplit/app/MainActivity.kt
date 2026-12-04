@@ -20,7 +20,8 @@ class MainActivity : ComponentActivity() {
                 val autoSplitViewModel: AutoSplitViewModel = viewModel(
                     factory = AutoSplitViewModel.Factory(
                         repository = app.repository,
-                        appUpdateManager = app.appUpdateManager
+                        appUpdateManager = app.appUpdateManager,
+                        realtimeClient = app.realtimeClient
                     )
                 )
                 AutoSplitAppRoot(

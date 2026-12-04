@@ -180,3 +180,81 @@ export function dateRangeForPeriod(
     label
   };
 }
+
+export function localTodayIso(timezone = 'Asia/Kolkata', now: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+export type ActivityItem =
+  | { kind: 'purchase'; id: string; dateIso: string; createdAtMs: number; expense: ExpenseRecord }
+  | { kind: 'repayment'; id: string; dateIso: string; createdAtMs: number; settlement: SettlementRecord };
+
+/**
+ * Sorts Activity newest first by purchase/effective date, then creation timestamp,
+ * then stable record ID tie-breaker (matching Android LedgerCalculator).
+ */
+export function sortActivityNewestFirst(
+  expenses: ExpenseRecord[],
+  settlements: SettlementRecord[],
+  timezone = 'Asia/Kolkata'
+): ActivityItem[] {
+  const items: ActivityItem[] = [
+    ...expenses.map((expense) => ({
+      kind: 'purchase' as const,
+      id: expense.id,
+      dateIso: expense.purchaseDateIso,
+      createdAtMs: Date.parse(expense.createdAt) || 0,
+      expense
+    })),
+    ...settlements.map((settlement) => {
+      const ms = Date.parse(settlement.createdAt) || 0;
+      const d = Number.isFinite(ms) && ms > 0 ? new Date(ms) : new Date();
+      return {
+        kind: 'repayment' as const,
+        id: settlement.id,
+        dateIso: localTodayIso(timezone, d),
+        createdAtMs: ms,
+        settlement
+      };
+    })
+  ];
+
+  items.sort((a, b) => {
+    if (a.dateIso !== b.dateIso) return b.dateIso.localeCompare(a.dateIso);
+    if (a.createdAtMs !== b.createdAtMs) return b.createdAtMs - a.createdAtMs;
+    return a.id.localeCompare(b.id);
+  });
+
+  return items;
+}
+
+export function formatMemberLabel(
+  members: Member[],
+  memberId: string,
+  signedInUserId: string
+): string {
+  const found = members.find((m) => m.id === memberId);
+  if (!found) return `Former member (${memberId.slice(0, 4)})`;
+  return found.id === signedInUserId ? 'You' : found.displayName;
+}
+
+export interface ExpenseSaveAttempt {
+  expenseId: string;
+  clientOperationId: string;
+}
+
+export function createSaveAttempt(uuidGen: () => string = () => crypto.randomUUID()): ExpenseSaveAttempt {
+  return {
+    expenseId: uuidGen(),
+    clientOperationId: uuidGen()
+  };
+}

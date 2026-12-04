@@ -3,11 +3,16 @@ import type { Session } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 import {
   computeBalances,
+  createSaveAttempt,
   dateRangeForPeriod,
+  formatMemberLabel,
   formatPaiseToRupees,
+  localTodayIso,
   parseRupeesToPaise,
+  sortActivityNewestFirst,
   splitEquallyInPaise,
   type ExpenseRecord,
+  type ExpenseSaveAttempt,
   type Member,
   type SettlementRecord,
   type SpendingPeriod
@@ -37,19 +42,23 @@ export function App() {
   const [periodOffset, setPeriodOffset] = useState(0);
 
   const [loadingLedger, setLoadingLedger] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [household, setHousehold] = useState<HouseholdInfo | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
   const [rentStatus, setRentStatus] = useState<'UNPAID' | 'PAID'>('UNPAID');
+  const [selectedExpense, setSelectedExpense] = useState<ExpenseRecord | null>(null);
 
-  // Add Expense form state (blank initially)
+  // Add Expense form state (blank initially, retry-safe operation ID per attempt)
   const [desc, setDesc] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [payerId, setPayerId] = useState('');
-  const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [purchaseDate, setPurchaseDate] = useState(() => localTodayIso());
   const [participantIds, setParticipantIds] = useState<string[]>([]);
+  const [saveAttempt, setSaveAttempt] = useState<ExpenseSaveAttempt>(() => createSaveAttempt());
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [savingExpense, setSavingExpense] = useState(false);
 
   // Payment details & password change
@@ -160,10 +169,12 @@ export function App() {
         }))
       );
 
-      const ym = new Date().toISOString().slice(0, 7);
+      const ym = localTodayIso(hhRes.data.timezone).slice(0, 7);
       const currentRent = (rentRes.data ?? []).find((r: any) => r.year_month === ym);
       setRentStatus(currentRent?.status === 'PAID' ? 'PAID' : 'UNPAID');
+      setHasLoadedOnce(true);
     } catch (err: any) {
+      // Preserve last known household entries instead of clearing into ₹0 / empty state
       setLedgerError(err?.message ?? 'Failed to load household ledger.');
     } finally {
       setLoadingLedger(false);
@@ -176,7 +187,45 @@ export function App() {
     }
   }, [session?.user.id]);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  // Real-time expense sync subscription + browser online / focus sync triggers
+  useEffect(() => {
+    if (!supabase || !session || !household?.id) return;
+    const channel = supabase
+      .channel(`household-expenses-${household.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'expenses',
+          filter: `household_id=eq.${household.id}`
+        },
+        () => {
+          loadHouseholdLedger(session);
+        }
+      )
+      .subscribe();
+
+    const handleOnline = () => loadHouseholdLedger(session);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        loadHouseholdLedger(session);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      supabase?.removeChannel(channel);
+    };
+  }, [session?.user.id, household?.id]);
+
+  const todayIso = useMemo(
+    () => localTodayIso(household?.timezone ?? 'Asia/Kolkata'),
+    [household?.timezone]
+  );
   const periodRange = useMemo(
     () => dateRangeForPeriod(period, periodOffset, todayIso),
     [period, periodOffset, todayIso]
@@ -184,10 +233,23 @@ export function App() {
 
   const periodExpenses = useMemo(
     () =>
-      expenses.filter(
-        (e) => e.purchaseDateIso >= periodRange.startIso && e.purchaseDateIso < periodRange.endExclusiveIso
-      ),
+      expenses
+        .filter(
+          (e) => e.purchaseDateIso >= periodRange.startIso && e.purchaseDateIso < periodRange.endExclusiveIso
+        )
+        .sort((a, b) => {
+          if (a.purchaseDateIso !== b.purchaseDateIso) {
+            return b.purchaseDateIso.localeCompare(a.purchaseDateIso);
+          }
+          const ct = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+          return ct !== 0 ? ct : a.id.localeCompare(b.id);
+        }),
     [expenses, periodRange]
+  );
+
+  const sortedActivity = useMemo(
+    () => sortActivityNewestFirst(expenses, settlements, household?.timezone ?? 'Asia/Kolkata'),
+    [expenses, settlements, household?.timezone]
   );
 
   const roomSpendingPaise = useMemo(
@@ -293,139 +355,232 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <aside className="desktop-rail" aria-label="Workspace navigation">
+        <div className="wordmark" style={{ marginBottom: 12 }}>
+          Auto Split
+        </div>
+        <button className={`rail-item ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>
+          <i className="fa-solid fa-house" />
+          <span>Home</span>
+        </button>
+        <button className={`rail-item ${tab === 'activity' ? 'active' : ''}`} onClick={() => setTab('activity')}>
+          <i className="fa-solid fa-chart-simple" />
+          <span>Activity</span>
+        </button>
+        <button className={`rail-item ${tab === 'balances' ? 'active' : ''}`} onClick={() => setTab('balances')}>
+          <i className="fa-solid fa-scale-balanced" />
+          <span>Balances</span>
+        </button>
+        <button className={`rail-item ${tab === 'account' ? 'active' : ''}`} onClick={() => setTab('account')}>
+          <i className="fa-solid fa-user" />
+          <span>Account</span>
+        </button>
+        <button
+          className="btn btn-primary"
+          style={{ marginTop: 12 }}
+          onClick={() => {
+            setSaveError(null);
+            setTab('add');
+          }}
+        >
+          <i className="fa-solid fa-plus" />
+          <span>Add expense</span>
+        </button>
+      </aside>
+
+      <main>
       {tab === 'home' && (
         <>
           <div className="wordmark-row">
             <span className="wordmark">Auto Split</span>
-            <button className="btn btn-outline" onClick={() => setTab('account')}>
-              <i className="fa-solid fa-user" /> Account
-            </button>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <button
+                className="btn btn-outline icon-btn"
+                title="Refresh household ledger"
+                aria-label="Refresh household ledger"
+                onClick={() => loadHouseholdLedger(session)}
+                disabled={loadingLedger}
+              >
+                <i className={`fa-solid fa-rotate-right ${loadingLedger ? 'fa-spin' : ''}`} />
+              </button>
+              <button className="btn btn-outline" onClick={() => setTab('account')}>
+                <i className="fa-solid fa-user" /> Account
+              </button>
+            </div>
           </div>
           <h1 className="headline">Overview</h1>
-
-          <div className="pill-bar">
-            {(['DAY', 'WEEK', 'MONTH'] as SpendingPeriod[]).map((p) => (
-              <button
-                key={p}
-                className={`pill-btn ${period === p ? 'active' : ''}`}
-                onClick={() => {
-                  setPeriod(p);
-                  setPeriodOffset(0);
-                }}
-              >
-                {p[0] + p.slice(1).toLowerCase()}
-              </button>
-            ))}
-          </div>
-
-          <div className="row-between" style={{ marginTop: 10 }}>
-            <button className="btn btn-outline" onClick={() => setPeriodOffset((o) => o - 1)}>
-              <i className="fa-solid fa-arrow-left" />
-            </button>
-            <span>{periodRange.label}</span>
-            <button
-              className="btn btn-outline"
-              disabled={periodOffset >= 0}
-              onClick={() => setPeriodOffset((o) => Math.min(0, o + 1))}
-            >
-              <i className="fa-solid fa-arrow-right" />
-            </button>
-          </div>
 
           {ledgerError && (
             <div className="error-box">
               <div>{ledgerError}</div>
-              <button className="btn btn-outline" onClick={() => loadHouseholdLedger(session)}>
-                Retry
-              </button>
+              <div>
+                <button className="btn btn-outline" onClick={() => loadHouseholdLedger(session)}>
+                  Retry
+                </button>
+              </div>
             </div>
           )}
 
-          {!ledgerError && (
-            <>
-              <div className="hero-card">
-                <div>
-                  <div className="hero-label">Room spending</div>
-                  <div className="hero-amount">
-                    {loadingLedger ? '—' : formatPaiseToRupees(roomSpendingPaise)}
+          {(hasLoadedOnce || !ledgerError) && (
+            <div className="desktop-grid">
+              <div>
+                <div className="pill-bar">
+                  {(['DAY', 'WEEK', 'MONTH'] as SpendingPeriod[]).map((p) => (
+                    <button
+                      key={p}
+                      className={`pill-btn ${period === p ? 'active' : ''}`}
+                      onClick={() => {
+                        setPeriod(p);
+                        setPeriodOffset(0);
+                      }}
+                    >
+                      {p[0] + p.slice(1).toLowerCase()}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="row-between" style={{ marginTop: 10 }}>
+                  <button className="btn btn-outline" onClick={() => setPeriodOffset((o) => o - 1)}>
+                    <i className="fa-solid fa-arrow-left" />
+                  </button>
+                  <span>{periodRange.label}</span>
+                  <button
+                    className="btn btn-outline"
+                    disabled={periodOffset >= 0}
+                    onClick={() => setPeriodOffset((o) => Math.min(0, o + 1))}
+                  >
+                    <i className="fa-solid fa-arrow-right" />
+                  </button>
+                </div>
+
+                <div className="hero-card">
+                  <div>
+                    <div className="hero-label">Room spending</div>
+                    <div className="hero-amount">
+                      {!hasLoadedOnce && loadingLedger ? '—' : formatPaiseToRupees(roomSpendingPaise)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="hero-label">My share</div>
+                    <div className="hero-subamount">
+                      {!hasLoadedOnce && loadingLedger ? '—' : formatPaiseToRupees(mySharePaise)}
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <div className="hero-label">My share</div>
-                  <div className="hero-subamount">
-                    {loadingLedger ? '—' : formatPaiseToRupees(mySharePaise)}
+
+                <div className="card">
+                  <div className="row-between">
+                    <strong>Monthly rent</strong>
+                    <span>{rentStatus}</span>
                   </div>
+                  <div className="row-between" style={{ marginTop: 10 }}>
+                    <span>Your rent</span>
+                    <strong>
+                      {formatPaiseToRupees(household?.monthlyRentPerPersonPaise ?? 550000)}
+                    </strong>
+                  </div>
+                  <div className="row-between" style={{ marginTop: 8 }}>
+                    <span>Room total</span>
+                    <strong>
+                      {formatPaiseToRupees(household?.monthlyRentTotalPaise ?? 1650000)}
+                    </strong>
+                  </div>
+                  {rentStatus === 'UNPAID' && household && (
+                    <button
+                      className="btn btn-tonal"
+                      style={{ width: '100%', marginTop: 12 }}
+                      onClick={async () => {
+                        const ym = localTodayIso(household.timezone).slice(0, 7);
+                        await supabase!.from('monthly_rent_status').upsert({
+                          household_id: household.id,
+                          user_id: session.user.id,
+                          year_month: ym,
+                          status: 'PAID',
+                          amount_paise: household.monthlyRentPerPersonPaise,
+                          paid_at: new Date().toISOString(),
+                          popup_dismissed: true
+                        });
+                        await loadHouseholdLedger(session);
+                      }}
+                    >
+                      Mark my rent paid
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="card">
-                <div className="row-between">
-                  <strong>Monthly rent</strong>
-                  <span>{rentStatus}</span>
-                </div>
-                <div className="row-between" style={{ marginTop: 10 }}>
-                  <span>Your rent</span>
-                  <strong>
-                    {formatPaiseToRupees(household?.monthlyRentPerPersonPaise ?? 550000)}
-                  </strong>
-                </div>
-                <div className="row-between" style={{ marginTop: 8 }}>
-                  <span>Room total</span>
-                  <strong>
-                    {formatPaiseToRupees(household?.monthlyRentTotalPaise ?? 1650000)}
-                  </strong>
-                </div>
-                {rentStatus === 'UNPAID' && household && (
-                  <button
-                    className="btn btn-tonal"
-                    style={{ width: '100%', marginTop: 12 }}
-                    onClick={async () => {
-                      const ym = new Date().toISOString().slice(0, 7);
-                      await supabase!.from('monthly_rent_status').upsert({
-                        household_id: household.id,
-                        user_id: session.user.id,
-                        year_month: ym,
-                        status: 'PAID',
-                        amount_paise: household.monthlyRentPerPersonPaise,
-                        paid_at: new Date().toISOString(),
-                        popup_dismissed: true
-                      });
-                      await loadHouseholdLedger(session);
-                    }}
-                  >
-                    Mark my rent paid
-                  </button>
+              <div>
+                <h3 style={{ marginTop: 6 }}>
+                  <i className="fa-solid fa-receipt" /> Recent expenses
+                </h3>
+                {periodExpenses.length === 0 ? (
+                  <div className="card" style={{ textAlign: 'center' }}>
+                    No expenses yet
+                  </div>
+                ) : (
+                  periodExpenses.map((e) => (
+                    <button
+                      type="button"
+                      className="solid-card clickable-card row-between"
+                      key={e.id}
+                      onClick={() => setSelectedExpense(e)}
+                    >
+                      <div>
+                        <strong>{e.description}</strong>
+                        <div style={{ fontSize: 13, color: 'var(--muted)' }}>
+                          Paid by {formatMemberLabel(members, e.payerId, session.user.id)} · {e.purchaseDateIso}
+                        </div>
+                        {e.recordedById !== e.payerId && (
+                          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                            Recorded by {formatMemberLabel(members, e.recordedById, session.user.id)}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        <strong>{formatPaiseToRupees(e.amountPaise)}</strong>
+                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                          Your share: {formatPaiseToRupees(e.participantShares[session.user.id] ?? 0)}
+                        </div>
+                      </div>
+                    </button>
+                  ))
                 )}
               </div>
-
-              <h3 style={{ marginTop: 18 }}>
-                <i className="fa-solid fa-receipt" /> Recent expenses
-              </h3>
-              {periodExpenses.length === 0 ? (
-                <div className="card" style={{ textAlign: 'center' }}>
-                  No expenses yet
-                </div>
-              ) : (
-                periodExpenses.map((e) => (
-                  <div className="solid-card row-between" key={e.id}>
-                    <div>
-                      <strong>{e.description}</strong>
-                      <div style={{ fontSize: 13, color: 'var(--muted)' }}>
-                        {e.purchaseDateIso}
-                      </div>
-                    </div>
-                    <strong>{formatPaiseToRupees(e.amountPaise)}</strong>
-                  </div>
-                ))
-              )}
-            </>
+            </div>
           )}
         </>
       )}
 
       {tab === 'add' && household && (
         <>
+          <div className="row-between" style={{ marginBottom: 8 }}>
+            <button className="btn btn-outline" onClick={() => setTab('home')}>
+              <i className="fa-solid fa-arrow-left" /> Back
+            </button>
+            <span className="sync-status-chip">
+              {household.name} · INR
+            </span>
+          </div>
           <h1 className="headline">Add expense</h1>
+          {saveError && (
+            <div className="error-box">
+              <div>{saveError}</div>
+              {saveError.includes('CONFLICT') && (
+                <div>
+                  <button
+                    className="btn btn-outline"
+                    type="button"
+                    onClick={() => {
+                      setSaveAttempt(createSaveAttempt());
+                      setSaveError(null);
+                    }}
+                  >
+                    Start new operation ID
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <div style={{ display: 'grid', gap: 12 }}>
             <input
               className="input"
@@ -435,6 +590,7 @@ export function App() {
             />
             <input
               className="input"
+              inputMode="decimal"
               placeholder="Amount (₹)"
               value={amountInput}
               onChange={(e) => setAmountInput(e.target.value)}
@@ -479,7 +635,7 @@ export function App() {
                 <strong>Calculated share preview</strong>
                 {Object.entries(addShares).map(([uid, share]) => (
                   <div className="row-between" key={uid} style={{ marginTop: 6 }}>
-                    <span>{members.find((m) => m.id === uid)?.displayName ?? 'Member'}</span>
+                    <span>{formatMemberLabel(members, uid, session.user.id)}</span>
                     <strong>{formatPaiseToRupees(share)}</strong>
                   </div>
                 ))}
@@ -489,12 +645,13 @@ export function App() {
               className="btn btn-primary"
               disabled={!desc.trim() || !addShares || savingExpense}
               onClick={async () => {
-                if (!addShares) return;
+                if (!addShares || !parsedAddPaise) return;
                 setSavingExpense(true);
+                setSaveError(null);
                 const { error } = await supabase!.rpc('create_expense_atomic', {
-                  p_expense_id: crypto.randomUUID(),
+                  p_expense_id: saveAttempt.expenseId,
                   p_household_id: household.id,
-                  p_client_operation_id: crypto.randomUUID(),
+                  p_client_operation_id: saveAttempt.clientOperationId,
                   p_description: desc.trim(),
                   p_amount_paise: parsedAddPaise,
                   p_payer_user_id: payerId,
@@ -506,10 +663,14 @@ export function App() {
                 });
                 setSavingExpense(false);
                 if (error) {
-                  setLedgerError(error.message);
+                  // Keep pendingOperationId & draft intact for retry!
+                  setSaveError(error.message);
                 } else {
                   setDesc('');
                   setAmountInput('');
+                  setPurchaseDate(localTodayIso(household.timezone));
+                  setParticipantIds(members.map((m) => m.id));
+                  setSaveAttempt(createSaveAttempt());
                   await loadHouseholdLedger(session);
                   setTab('home');
                 }
@@ -523,42 +684,82 @@ export function App() {
 
       {tab === 'activity' && (
         <>
-          <h1 className="headline">Activity</h1>
-          {expenses.length === 0 && settlements.length === 0 ? (
+          <div className="row-between" style={{ marginBottom: 4 }}>
+            <h1 className="headline" style={{ marginBottom: 0 }}>Activity</h1>
+            <button
+              className="btn btn-outline icon-btn"
+              title="Refresh activity"
+              aria-label="Refresh activity"
+              onClick={() => loadHouseholdLedger(session)}
+              disabled={loadingLedger}
+            >
+              <i className={`fa-solid fa-rotate-right ${loadingLedger ? 'fa-spin' : ''}`} />
+            </button>
+          </div>
+          <p style={{ color: 'var(--muted)', fontSize: 14, marginTop: 4 }}>
+            Chronological record of shared purchases and repayments
+          </p>
+          {ledgerError && (
+            <div className="error-box">
+              <div>{ledgerError}</div>
+              <div>
+                <button className="btn btn-outline" onClick={() => loadHouseholdLedger(session)}>
+                  Retry
+                </button>
+              </div>
+            </div>
+          )}
+          {sortedActivity.length === 0 ? (
             <div className="card">No activity yet</div>
           ) : (
-            <>
-              {expenses.map((e) => (
-                <div className="solid-card row-between" key={e.id}>
+            sortedActivity.map((item) =>
+              item.kind === 'purchase' ? (
+                <button
+                  type="button"
+                  className="solid-card clickable-card row-between"
+                  key={`purchase_${item.expense.id}`}
+                  onClick={() => setSelectedExpense(item.expense)}
+                >
                   <div>
                     <span className="pill-btn active" style={{ padding: '3px 8px', fontSize: 11 }}>
                       Purchase
                     </span>
-                    <div style={{ marginTop: 4 }}>
-                      <strong>{e.description}</strong>
+                    <div style={{ marginTop: 6 }}>
+                      <strong>{item.expense.description}</strong>
                     </div>
-                    <div style={{ fontSize: 13, color: 'var(--muted)' }}>{e.purchaseDateIso}</div>
+                    <div style={{ fontSize: 13, color: 'var(--muted)' }}>
+                      Paid by {formatMemberLabel(members, item.expense.payerId, session.user.id)} ·{' '}
+                      {item.expense.purchaseDateIso}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                      Recorded by {formatMemberLabel(members, item.expense.recordedById, session.user.id)}
+                    </div>
                   </div>
-                  <strong>{formatPaiseToRupees(e.amountPaise)}</strong>
-                </div>
-              ))}
-              {settlements.map((s) => (
-                <div className="solid-card row-between" key={s.id}>
+                  <div style={{ textAlign: 'right' }}>
+                    <strong>{formatPaiseToRupees(item.expense.amountPaise)}</strong>
+                    <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                      Your share: {formatPaiseToRupees(item.expense.participantShares[session.user.id] ?? 0)}
+                    </div>
+                  </div>
+                </button>
+              ) : (
+                <div className="solid-card row-between" key={`repayment_${item.settlement.id}`}>
                   <div>
                     <span className="pill-btn" style={{ padding: '3px 8px', fontSize: 11 }}>
-                      Repayment ({s.status})
+                      Repayment ({item.settlement.status})
                     </span>
-                    <div style={{ marginTop: 4 }}>
+                    <div style={{ marginTop: 6 }}>
                       <strong>
-                        {members.find((m) => m.id === s.fromUserId)?.displayName} →{' '}
-                        {members.find((m) => m.id === s.toUserId)?.displayName}
+                        {formatMemberLabel(members, item.settlement.fromUserId, session.user.id)} →{' '}
+                        {formatMemberLabel(members, item.settlement.toUserId, session.user.id)}
                       </strong>
                     </div>
+                    <div style={{ fontSize: 13, color: 'var(--muted)' }}>{item.dateIso}</div>
                   </div>
-                  <strong>{formatPaiseToRupees(s.amountPaise)}</strong>
+                  <strong>{formatPaiseToRupees(item.settlement.amountPaise)}</strong>
                 </div>
-              ))}
-            </>
+              )
+            )
           )}
         </>
       )}
@@ -735,6 +936,66 @@ export function App() {
         </>
       )}
 
+      </main>
+
+      {selectedExpense && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setSelectedExpense(null)}
+        >
+          <div className="detail-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="row-between" style={{ marginBottom: 12 }}>
+              <h2 style={{ margin: 0 }}>{selectedExpense.description}</h2>
+              <button
+                type="button"
+                className="btn btn-outline icon-btn"
+                aria-label="Close expense detail"
+                onClick={() => setSelectedExpense(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div style={{ fontSize: 24, fontWeight: 700, marginBottom: 6 }}>
+              {formatPaiseToRupees(selectedExpense.amountPaise)}
+            </div>
+            <div style={{ color: 'var(--muted)', fontSize: 14, marginBottom: 4 }}>
+              Date: {selectedExpense.purchaseDateIso} · Paid by{' '}
+              {formatMemberLabel(members, selectedExpense.payerId, session.user.id)}
+            </div>
+            <div style={{ color: 'var(--muted)', fontSize: 14, marginBottom: 14 }}>
+              Recorded by {formatMemberLabel(members, selectedExpense.recordedById, session.user.id)}
+            </div>
+            <div className="card" style={{ marginTop: 0 }}>
+              <strong>Participant shares</strong>
+              {Object.entries(selectedExpense.participantShares)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([uid, share]) => (
+                  <div className="row-between" key={uid} style={{ marginTop: 8 }}>
+                    <span>{formatMemberLabel(members, uid, session.user.id)}</span>
+                    <strong>{formatPaiseToRupees(share)}</strong>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab !== 'add' && (
+        <button
+          type="button"
+          className="floating-fab"
+          aria-label="Add expense"
+          onClick={() => {
+            setSaveError(null);
+            setTab('add');
+          }}
+        >
+          <i className="fa-solid fa-plus" />
+        </button>
+      )}
+
       <nav className="floating-nav" aria-label="Primary navigation">
         <button className={`nav-item ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>
           <i className="fa-solid fa-house" />
@@ -747,10 +1008,6 @@ export function App() {
         <button className={`nav-item ${tab === 'balances' ? 'active' : ''}`} onClick={() => setTab('balances')}>
           <i className="fa-solid fa-scale-balanced" />
           <span>Balances</span>
-        </button>
-        <button className={`nav-item ${tab === 'add' ? 'active' : ''}`} onClick={() => setTab('add')}>
-          <i className="fa-solid fa-plus" />
-          <span>Add</span>
         </button>
       </nav>
     </div>

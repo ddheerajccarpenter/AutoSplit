@@ -93,6 +93,7 @@ fun HomeScreen(
     onShiftPeriod: (Int) -> Unit,
     onRetry: () -> Unit,
     onDismissSyncBanner: () -> Unit,
+    onSignInAgain: () -> Unit = {},
     onMarkMyRentPaid: () -> Unit = {},
     onDismissRentPopup: () -> Unit = {},
     onOpenAccount: () -> Unit = {},
@@ -202,23 +203,36 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        IconButton(
-                            onClick = onOpenAccount,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainer),
-                                contentAlignment = Alignment.Center
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onRetry,
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 FaIcon(
-                                    icon = FaSolidIcon.USER,
-                                    contentDescription = "Account and payment details",
-                                    size = 15.dp,
+                                    icon = FaSolidIcon.ROTATE_RIGHT,
+                                    contentDescription = "Sync household ledger",
+                                    size = 14.dp,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            IconButton(
+                                onClick = onOpenAccount,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    FaIcon(
+                                        icon = FaSolidIcon.USER,
+                                        contentDescription = "Account and payment details",
+                                        size = 15.dp,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -230,7 +244,12 @@ fun HomeScreen(
                 }
             }
 
-            if (syncBannerState is SyncBannerState.Error) {
+            if (syncBannerState is SyncBannerState.Error || syncBannerState is SyncBannerState.AuthExpired) {
+                val bannerMsg = when (syncBannerState) {
+                    is SyncBannerState.Error -> syncBannerState.message
+                    is SyncBannerState.AuthExpired -> syncBannerState.message
+                    else -> ""
+                }
                 item(key = "sync_error") {
                     Surface(
                         shape = MaterialTheme.shapes.small,
@@ -246,16 +265,22 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = syncBannerState.message,
+                                text = bannerMsg,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f)
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = onRetry) {
-                                    Text("Retry")
-                                }
-                                TextButton(onClick = onDismissSyncBanner) {
-                                    Text("Dismiss")
+                                if (syncBannerState is SyncBannerState.AuthExpired) {
+                                    TextButton(onClick = onSignInAgain) {
+                                        Text("Sign in")
+                                    }
+                                } else {
+                                    TextButton(onClick = onRetry) {
+                                        Text("Retry")
+                                    }
+                                    TextButton(onClick = onDismissSyncBanner) {
+                                        Text("Dismiss")
+                                    }
                                 }
                             }
                         }
@@ -656,7 +681,7 @@ private fun RecentExpenseRow(
 ) {
     val payerName = membersById[expense.payerId]?.let {
         if (it.id == signedInMemberId) "${it.displayName} (You)" else it.displayName
-    } ?: "Roommate"
+    } ?: "Former member (${expense.payerId.take(4)})"
     val myShare = expense.participantShares[signedInMemberId] ?: 0L
 
     Surface(
@@ -689,7 +714,8 @@ private fun RecentExpenseRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (expense.recordedById != expense.payerId) {
-                    val recorder = membersById[expense.recordedById]?.displayName ?: "Roommate"
+                    val recorder = membersById[expense.recordedById]?.displayName
+                        ?: "Former member (${expense.recordedById.take(4)})"
                     Text(
                         text = "Recorded by $recorder",
                         style = MaterialTheme.typography.bodySmall,

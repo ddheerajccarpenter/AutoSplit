@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeBalances,
+  createSaveAttempt,
+  formatMemberLabel,
   formatPaiseToRupees,
   parseRupeesToPaise,
+  sortActivityNewestFirst,
   splitEquallyInPaise,
   type ExpenseRecord,
   type Member,
@@ -73,4 +76,59 @@ test('computes ₹15 3-way purchase, subset ₹60 purchase, and confirmed vs pen
   assert.equal(aConfirmed.owedToYou.length, 1);
   assert.equal(aConfirmed.owedToYou[0].member.id, 'C');
   assert.equal(aConfirmed.owedToYou[0].amountPaise, 500);
+});
+
+test('sorts activity newest first by purchase date, creation time, then ID tie-breaker', () => {
+  const expenses: ExpenseRecord[] = [
+    {
+      id: 'exp-b',
+      clientOperationId: 'op-b',
+      householdId: 'h1',
+      description: 'Evening',
+      amountPaise: 300,
+      payerId: 'A',
+      recordedById: 'A',
+      purchaseDateIso: '2026-12-04',
+      participantShares: { A: 300 },
+      version: 1,
+      createdAt: '2026-12-04T12:00:00Z'
+    },
+    {
+      id: 'exp-a',
+      clientOperationId: 'op-a',
+      householdId: 'h1',
+      description: 'Tie earlier ID',
+      amountPaise: 300,
+      payerId: 'A',
+      recordedById: 'A',
+      purchaseDateIso: '2026-12-04',
+      participantShares: { A: 300 },
+      version: 1,
+      createdAt: '2026-12-04T12:00:00Z'
+    },
+    {
+      id: 'exp-older',
+      clientOperationId: 'op-older',
+      householdId: 'h1',
+      description: 'Yesterday',
+      amountPaise: 500,
+      payerId: 'B',
+      recordedById: 'B',
+      purchaseDateIso: '2026-12-03',
+      participantShares: { A: 250, B: 250 },
+      version: 1,
+      createdAt: '2026-12-04T18:00:00Z'
+    }
+  ];
+
+  const sorted = sortActivityNewestFirst(expenses, [], 'Asia/Kolkata');
+  assert.deepEqual(sorted.map((x) => x.id), ['exp-a', 'exp-b', 'exp-older']);
+});
+
+test('preserves historical member label fallback and save attempt idempotency IDs', () => {
+  assert.equal(formatMemberLabel(members, 'A', 'A'), 'You');
+  assert.equal(formatMemberLabel(members, 'removed-9999', 'A'), 'Former member (remo)');
+  let seq = 0;
+  const attempt = createSaveAttempt(() => `uuid-${++seq}`);
+  assert.deepEqual(attempt, { expenseId: 'uuid-1', clientOperationId: 'uuid-2' });
 });

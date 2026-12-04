@@ -21,20 +21,32 @@ val localProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
+val rootEnvProps = Properties().apply {
+    val envFile = rootProject.file(".env")
+    if (envFile.exists()) envFile.inputStream().use { load(it) }
+}
 val keystoreProps = Properties().apply {
     val file = rootProject.file("keystore.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
-fun propOrEnv(props: Properties, propKey: String, envKey: String): String {
-    return props.getProperty(propKey)?.takeIf { it.isNotBlank() }
+// Reads ONLY public client settings (never SERVICE_ROLE_KEY) from local.properties, .env, or env vars.
+fun clientPropOrEnv(propKey: String, envKey: String): String {
+    return localProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: rootEnvProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
         ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
         ?: ""
 }
 
-val supabaseUrl = propOrEnv(localProps, "SUPABASE_URL", "AUTOSPLIT_SUPABASE_URL")
-val supabaseAnonKey = propOrEnv(localProps, "SUPABASE_ANON_KEY", "AUTOSPLIT_SUPABASE_ANON_KEY")
-val updateManifestUrl = propOrEnv(localProps, "UPDATE_MANIFEST_URL", "AUTOSPLIT_UPDATE_MANIFEST_URL")
+fun keystorePropOrEnv(propKey: String, envKey: String): String {
+    return keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: ""
+}
+
+val supabaseUrl = clientPropOrEnv("SUPABASE_URL", "AUTOSPLIT_SUPABASE_URL")
+val supabaseAnonKey = clientPropOrEnv("SUPABASE_ANON_KEY", "AUTOSPLIT_SUPABASE_ANON_KEY")
+val updateManifestUrl = clientPropOrEnv("UPDATE_MANIFEST_URL", "AUTOSPLIT_UPDATE_MANIFEST_URL")
 
 base {
     archivesName.set("AutoSplit-v$currentVersionName")
@@ -62,12 +74,12 @@ android {
 
     signingConfigs {
         create("release") {
-            val storeFilePath = propOrEnv(keystoreProps, "storeFile", "AUTOSPLIT_STORE_FILE")
+            val storeFilePath = keystorePropOrEnv("storeFile", "AUTOSPLIT_STORE_FILE")
             if (storeFilePath.isNotBlank()) {
                 storeFile = file(storeFilePath)
-                storePassword = propOrEnv(keystoreProps, "storePassword", "AUTOSPLIT_STORE_PASSWORD")
-                keyAlias = propOrEnv(keystoreProps, "keyAlias", "AUTOSPLIT_KEY_ALIAS")
-                keyPassword = propOrEnv(keystoreProps, "keyPassword", "AUTOSPLIT_KEY_PASSWORD")
+                storePassword = keystorePropOrEnv("storePassword", "AUTOSPLIT_STORE_PASSWORD")
+                keyAlias = keystorePropOrEnv("keyAlias", "AUTOSPLIT_KEY_ALIAS")
+                keyPassword = keystorePropOrEnv("keyPassword", "AUTOSPLIT_KEY_PASSWORD")
             }
         }
     }
@@ -142,6 +154,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.okhttp)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

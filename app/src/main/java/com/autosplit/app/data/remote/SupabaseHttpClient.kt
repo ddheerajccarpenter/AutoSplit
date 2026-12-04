@@ -3,6 +3,7 @@ package com.autosplit.app.data.remote
 import com.autosplit.app.BuildConfig
 import com.autosplit.app.core.time.PeriodFilter
 import com.autosplit.app.domain.model.ExpenseEditRecord
+import com.autosplit.app.domain.model.ExpenseFeedPage
 import com.autosplit.app.domain.model.ExpenseRecord
 import com.autosplit.app.domain.model.HouseholdConfig
 import com.autosplit.app.domain.model.HouseholdDefaults
@@ -243,10 +244,33 @@ class SupabaseRemoteClient(
         }
     }
 
+    override suspend fun fetchHouseholdMetadata(
+        accessToken: String,
+        userId: String,
+        householdId: String
+    ): RemoteResult<HouseholdLedgerSnapshot> = fetchHouseholdInternal(
+        accessToken = accessToken,
+        userId = userId,
+        householdId = householdId,
+        includeAllExpenses = false
+    )
+
     override suspend fun fetchHouseholdLedger(
         accessToken: String,
         userId: String,
         householdId: String
+    ): RemoteResult<HouseholdLedgerSnapshot> = fetchHouseholdInternal(
+        accessToken = accessToken,
+        userId = userId,
+        householdId = householdId,
+        includeAllExpenses = true
+    )
+
+    private suspend fun fetchHouseholdInternal(
+        accessToken: String,
+        userId: String,
+        householdId: String,
+        includeAllExpenses: Boolean
     ): RemoteResult<HouseholdLedgerSnapshot> {
         if (!isConfigured) {
             return RemoteResult.Failure(
@@ -342,13 +366,17 @@ class SupabaseRemoteClient(
             val signedInMember = members.firstOrNull { it.id == userId }
                 ?: return RemoteResult.Failure(RemoteFailureReason.FORBIDDEN, "Signed-in user is not in household.")
 
-            val expRes = transport.request(
-                "GET",
-                "$baseUrl/rest/v1/expenses?household_id=eq.$householdId&select=*,expense_shares(*),expense_edit_history(*)&order=purchase_date.desc,created_at.desc",
-                baseHeaders(accessToken)
-            )
-            if (expRes.statusCode !in 200..299) return mapFailure(expRes)
-            val expenses = parseExpenses(JSONArray(expRes.body))
+            val expenses = if (includeAllExpenses) {
+                val expRes = transport.request(
+                    "GET",
+                    "$baseUrl/rest/v1/expenses?household_id=eq.$householdId&select=*,expense_shares(*),expense_edit_history(*)&order=purchase_date.desc,created_at.desc",
+                    baseHeaders(accessToken)
+                )
+                if (expRes.statusCode !in 200..299) return mapFailure(expRes)
+                parseExpenses(JSONArray(expRes.body))
+            } else {
+                emptyList()
+            }
 
             val setRes = transport.request(
                 "GET",
@@ -394,7 +422,42 @@ class SupabaseRemoteClient(
         }
     }
 
-    override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<Unit> {
+    override suspend fun pullHouseholdExpensesSince(
+        accessToken: String,
+        householdId: String,
+        afterSeq: Long,
+        limit: Int
+    ): RemoteResult<ExpenseFeedPage> {
+        if (!isConfigured) {
+            return RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "Supabase is not configured.")
+        }
+        return try {
+            val body = JSONObject()
+                .put("p_household_id", householdId)
+                .put("p_after_seq", afterSeq)
+                .put("p_limit", limit)
+                .toString()
+
+            val res = transport.request(
+                "POST",
+                "$baseUrl/rest/v1/rpc/pull_household_expenses_since",
+                baseHeaders(accessToken),
+                body
+            )
+            if (res.statusCode !in 200..299) return mapFailure(res)
+            val obj = JSONObject(res.body)
+            val items = parseExpenses(obj.optJSONArray("items") ?: JSONArray())
+            val nextCursor = obj.optLong("next_cursor", afterSeq)
+            val hasMore = obj.optBoolean("has_more", false)
+            RemoteResult.Success(ExpenseFeedPage(items = items, nextCursor = nextCursor, hasMore = hasMore))
+        } catch (e: IOException) {
+            RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
+        } catch (e: Exception) {
+            RemoteResult.Failure(RemoteFailureReason.SERVER_ERROR, e.message ?: "Failed to pull expense feed.")
+        }
+    }
+
+    override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<ExpenseRecord> {
         if (!isConfigured) {
             return RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "Supabase is not configured.")
         }
@@ -421,7 +484,15 @@ class SupabaseRemoteClient(
                 baseHeaders(accessToken),
                 body
             )
-            if (res.statusCode in 200..299) RemoteResult.Success(Unit) else mapFailure(res)
+            if (res.statusCode !in 200..299) return mapFailure(res)
+            val trimmed = res.body.trim()
+            val committed = if (trimmed.startsWith("{")) {
+                parseExpenseObject(JSONObject(trimmed))
+            } else {
+                // Compatibility fallback if backend RPC still returns bare UUID string
+                expense.copy(syncStatus = SyncStatus.SYNCED)
+            }
+            RemoteResult.Success(committed)
         } catch (e: IOException) {
             RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
         }
@@ -578,59 +649,63 @@ class SupabaseRemoteClient(
 
     private fun parseExpenses(arr: JSONArray): List<ExpenseRecord> = buildList {
         for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            val sharesArr = obj.optJSONArray("expense_shares") ?: JSONArray()
-            val shares = buildMap {
-                for (j in 0 until sharesArr.length()) {
-                    val s = sharesArr.getJSONObject(j)
-                    put(s.getString("user_id"), s.getLong("share_paise"))
-                }
-            }
-            val historyArr = obj.optJSONArray("expense_edit_history") ?: JSONArray()
-            val history = buildList {
-                for (j in 0 until historyArr.length()) {
-                    val h = historyArr.getJSONObject(j)
-                    val prevSharesArr = h.optJSONArray("previous_shares_json") ?: JSONArray()
-                    val prevShares = buildMap {
-                        for (k in 0 until prevSharesArr.length()) {
-                            val ps = prevSharesArr.getJSONObject(k)
-                            put(ps.getString("user_id"), ps.getLong("share_paise"))
-                        }
-                    }
-                    add(
-                        ExpenseEditRecord(
-                            id = h.getString("id"),
-                            editedByUserId = h.getString("edited_by_user_id"),
-                            previousVersion = h.getInt("previous_version"),
-                            previousDescription = h.getString("previous_description"),
-                            previousAmountPaise = h.getLong("previous_amount_paise"),
-                            previousPayerId = h.getString("previous_payer_user_id"),
-                            previousPurchaseDateIso = h.getString("previous_purchase_date"),
-                            previousShares = prevShares,
-                            editedAtMillis = parseIsoMillis(h.getString("edited_at"))
-                        )
-                    )
-                }
-            }.sortedByDescending { it.previousVersion }
-
-            add(
-                ExpenseRecord(
-                    id = obj.getString("id"),
-                    clientOperationId = obj.getString("client_operation_id"),
-                    householdId = obj.getString("household_id"),
-                    description = obj.getString("description"),
-                    amountPaise = obj.getLong("amount_paise"),
-                    payerId = obj.getString("payer_user_id"),
-                    recordedById = obj.getString("recorded_by_user_id"),
-                    purchaseDateIso = obj.getString("purchase_date"),
-                    participantShares = shares,
-                    version = obj.optInt("version", 1),
-                    createdAtMillis = parseIsoMillis(obj.getString("created_at")),
-                    syncStatus = SyncStatus.SYNCED,
-                    editHistory = history
-                )
-            )
+            add(parseExpenseObject(arr.getJSONObject(i)))
         }
+    }
+
+    private fun parseExpenseObject(obj: JSONObject): ExpenseRecord {
+        val sharesArr = obj.optJSONArray("shares")
+            ?: obj.optJSONArray("expense_shares")
+            ?: JSONArray()
+        val shares = buildMap {
+            for (j in 0 until sharesArr.length()) {
+                val s = sharesArr.getJSONObject(j)
+                put(s.getString("user_id"), s.getLong("share_paise"))
+            }
+        }
+        val historyArr = obj.optJSONArray("expense_edit_history") ?: JSONArray()
+        val history = buildList {
+            for (j in 0 until historyArr.length()) {
+                val h = historyArr.getJSONObject(j)
+                val prevSharesArr = h.optJSONArray("previous_shares_json") ?: JSONArray()
+                val prevShares = buildMap {
+                    for (k in 0 until prevSharesArr.length()) {
+                        val ps = prevSharesArr.getJSONObject(k)
+                        put(ps.getString("user_id"), ps.getLong("share_paise"))
+                    }
+                }
+                add(
+                    ExpenseEditRecord(
+                        id = h.getString("id"),
+                        editedByUserId = h.getString("edited_by_user_id"),
+                        previousVersion = h.getInt("previous_version"),
+                        previousDescription = h.getString("previous_description"),
+                        previousAmountPaise = h.getLong("previous_amount_paise"),
+                        previousPayerId = h.getString("previous_payer_user_id"),
+                        previousPurchaseDateIso = h.getString("previous_purchase_date"),
+                        previousShares = prevShares,
+                        editedAtMillis = parseIsoMillis(h.getString("edited_at"))
+                    )
+                )
+            }
+        }.sortedByDescending { it.previousVersion }
+
+        return ExpenseRecord(
+            id = obj.getString("id"),
+            clientOperationId = obj.getString("client_operation_id"),
+            householdId = obj.getString("household_id"),
+            description = obj.getString("description"),
+            amountPaise = obj.getLong("amount_paise"),
+            payerId = obj.getString("payer_user_id"),
+            recordedById = obj.getString("recorded_by_user_id"),
+            purchaseDateIso = obj.getString("purchase_date"),
+            participantShares = shares,
+            version = obj.optInt("version", 1),
+            createdAtMillis = parseIsoMillis(obj.getString("created_at")),
+            syncStatus = SyncStatus.SYNCED,
+            editHistory = history,
+            syncSeq = obj.optLong("sync_seq", 0L)
+        )
     }
 
     private fun parseSettlements(arr: JSONArray): List<RepaymentRecord> = buildList {
@@ -702,6 +777,7 @@ class SupabaseRemoteClient(
             res.statusCode == 401 -> RemoteFailureReason.UNAUTHORIZED
             res.statusCode == 403 || msg.contains("Forbidden", ignoreCase = true) -> RemoteFailureReason.FORBIDDEN
             res.statusCode == 409 -> RemoteFailureReason.CONFLICT
+            res.statusCode == 400 || res.statusCode == 422 -> RemoteFailureReason.VALIDATION_ERROR
             else -> RemoteFailureReason.SERVER_ERROR
         }
         return RemoteResult.Failure(reason, msg)

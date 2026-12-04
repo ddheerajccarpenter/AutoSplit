@@ -22,10 +22,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,6 +46,7 @@ import com.autosplit.app.core.ui.LedgerErrorCard
 import com.autosplit.app.core.ui.SpringButton
 import com.autosplit.app.core.ui.SpringOutlinedButton
 import com.autosplit.app.core.ui.SyncStatusBadge
+import com.autosplit.app.data.repository.SyncBannerState
 import com.autosplit.app.domain.model.ActivityEntry
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
@@ -60,7 +63,12 @@ import kotlinx.coroutines.launch
 fun ActivityScreen(
     activityState: LoadState<ActivityUiData>,
     initialSelectedExpenseId: String? = null,
+    syncBannerState: SyncBannerState = SyncBannerState.Idle,
     onRetry: () -> Unit,
+    onDismissSyncBanner: () -> Unit = {},
+    onSignInAgain: () -> Unit = {},
+    onRetryFailedExpense: (String) -> Unit = {},
+    onDiscardFailedExpense: (String) -> Unit = {},
     onEditExpense: (String) -> Unit = {},
     onConfirmSettlementReceipt: suspend (
         householdId: String,
@@ -103,17 +111,76 @@ fun ActivityScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "activity_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Activity",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Chronological record of shared purchases and repayments",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Activity",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "Chronological record of shared purchases and repayments",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onRetry) {
+                        FaIcon(
+                            icon = FaSolidIcon.ROTATE_RIGHT,
+                            contentDescription = "Refresh activity",
+                            size = 14.dp,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (syncBannerState is SyncBannerState.Error || syncBannerState is SyncBannerState.AuthExpired) {
+                val msg = when (syncBannerState) {
+                    is SyncBannerState.Error -> syncBannerState.message
+                    is SyncBannerState.AuthExpired -> syncBannerState.message
+                    else -> ""
+                }
+                item(key = "activity_sync_banner") {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (syncBannerState is SyncBannerState.AuthExpired) {
+                                TextButton(onClick = onSignInAgain) {
+                                    Text("Sign in")
+                                }
+                            } else {
+                                TextButton(onClick = onRetry) {
+                                    Text("Retry")
+                                }
+                                TextButton(onClick = onDismissSyncBanner) {
+                                    Text("Dismiss")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -222,12 +289,56 @@ fun ActivityScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (exp.recordedById != exp.payerId) {
-                            Text(
-                                text = "Recorded by $recorderName",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Text(
+                            text = "Recorded by $recorderName",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (exp.syncStatus == SyncStatus.SYNC_FAILED) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Sync failed",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Text(
+                                        text = exp.syncError ?: "Unable to upload this entry automatically.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        SpringButton(
+                                            onClick = {
+                                                onRetryFailedExpense(exp.id)
+                                                selectedEntry = null
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Retry upload")
+                                        }
+                                        SpringOutlinedButton(
+                                            onClick = {
+                                                onDiscardFailedExpense(exp.id)
+                                                selectedEntry = null
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Discard")
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (exp.conflictInfo != null) {
@@ -606,7 +717,7 @@ private fun memberDisplay(
     memberId: String,
     signedInMemberId: String
 ): String {
-    val member = membersById[memberId] ?: return "Roommate"
+    val member = membersById[memberId] ?: return "Former member (${memberId.take(4)})"
     return if (member.id == signedInMemberId) "You" else member.displayName
 }
 

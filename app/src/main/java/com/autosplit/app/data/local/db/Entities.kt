@@ -63,7 +63,8 @@ data class ExpenseEntity(
     val createdAtMillis: Long,
     val syncStatus: String,
     val syncError: String?,
-    val conflictJson: String?
+    val conflictJson: String?,
+    val syncSeq: Long = 0L
 )
 
 @Entity(
@@ -181,5 +182,17 @@ data class QueuedOperationEntity(
     val targetRecordId: String,
     val payloadJson: String,
     val createdAtMillis: Long,
-    val lastError: String?
+    val lastError: String?,
+    val isBlocked: Boolean = false
+)
+
+@Entity(
+    tableName = "sync_cursors_v3",
+    indices = [Index("ownerUserId")]
+)
+data class SyncCursorEntity(
+    @PrimaryKey val cacheKey: String,
+    val ownerUserId: String,
+    val householdId: String,
+    val lastExpenseSeq: Long
 )

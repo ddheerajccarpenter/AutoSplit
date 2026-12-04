@@ -6,6 +6,7 @@ import com.autosplit.app.data.local.db.AutoSplitDatabase
 import com.autosplit.app.data.local.prefs.SessionPreferences
 import com.autosplit.app.data.reminders.RentReminderManager
 import com.autosplit.app.data.remote.CashfreePaymentGateway
+import com.autosplit.app.data.remote.SupabaseRealtimeClient
 import com.autosplit.app.data.remote.SupabaseRemoteClient
 import com.autosplit.app.data.remote.UnconfiguredCashfreePaymentGateway
 import com.autosplit.app.data.repository.AutoSplitRepository
@@ -21,6 +22,9 @@ class AutoSplitApplication : Application() {
         private set
 
     lateinit var supabaseClient: SupabaseRemoteClient
+        private set
+
+    lateinit var realtimeClient: SupabaseRealtimeClient
         private set
 
     lateinit var cashfreePaymentGateway: CashfreePaymentGateway
@@ -39,11 +43,12 @@ class AutoSplitApplication : Application() {
             AutoSplitDatabase::class.java,
             "autosplit.db"
         )
-            .addMigrations(AutoSplitDatabase.MIGRATION_1_2)
+            .addMigrations(AutoSplitDatabase.MIGRATION_1_2, AutoSplitDatabase.MIGRATION_2_3)
             .build()
 
         sessionPreferences = SessionPreferences(applicationContext)
         supabaseClient = SupabaseRemoteClient()
+        realtimeClient = SupabaseRealtimeClient()
         cashfreePaymentGateway = UnconfiguredCashfreePaymentGateway()
         appUpdateManager = AppUpdateManager()
 

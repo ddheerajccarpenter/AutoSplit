@@ -9,6 +9,7 @@ import com.autosplit.app.data.local.db.ExpenseShareEntity
 import com.autosplit.app.data.local.db.MonthlyRentStatusEntity
 import com.autosplit.app.data.local.db.QueuedOperationEntity
 import com.autosplit.app.data.local.db.RepaymentEntity
+import com.autosplit.app.data.local.db.SyncCursorEntity
 import com.autosplit.app.data.local.prefs.SessionPreferences
 import com.autosplit.app.data.local.prefs.SessionState
 import com.autosplit.app.data.remote.AuthRemoteGateway
@@ -18,6 +19,7 @@ import com.autosplit.app.data.remote.LedgerRemoteGateway
 import com.autosplit.app.data.remote.RemoteFailureReason
 import com.autosplit.app.data.remote.RemoteResult
 import com.autosplit.app.domain.model.ExpenseConflictInfo
+import com.autosplit.app.domain.model.ExpenseRecord
 import com.autosplit.app.domain.model.HouseholdConfig
 import com.autosplit.app.domain.model.HouseholdDefaults
 import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
@@ -43,7 +45,14 @@ import java.util.UUID
 sealed interface SyncBannerState {
     data object Idle : SyncBannerState
     data object Syncing : SyncBannerState
+    data class AuthExpired(val message: String) : SyncBannerState
     data class Error(val message: String) : SyncBannerState
+}
+
+enum class QueueWorkerOutcome {
+    COMPLETED,
+    RETRY_LATER,
+    AUTH_EXPIRED
 }
 
 class AutoSplitRepository(
@@ -137,6 +146,15 @@ class AutoSplitRepository(
                 when (ledgerRes) {
                     is RemoteResult.Success -> {
                         reconcileRemoteSnapshotForUser(account.userId, ledgerRes.value)
+                        val maxSeq = ledgerRes.value.expenses.maxOfOrNull { it.syncSeq } ?: 0L
+                        dao.upsertSyncCursor(
+                            SyncCursorEntity(
+                                cacheKey = cacheKey(account.userId, account.householdId),
+                                ownerUserId = account.userId,
+                                householdId = account.householdId,
+                                lastExpenseSeq = maxSeq
+                            )
+                        )
                         sessionPreferences.saveSession(
                             householdId = account.householdId,
                             signedInMemberId = account.userId,
@@ -144,12 +162,20 @@ class AutoSplitRepository(
                             refreshToken = account.refreshToken,
                             userEmail = account.email
                         )
+                        // Drain any offline operations saved earlier by this exact user before token expired
+                        processQueueForUser(account.userId)
+                        pullIncrementalExpenses(
+                            accessToken = account.accessToken,
+                            signedInMemberId = account.userId,
+                            householdId = account.householdId
+                        )
                         val rent = ledgerRes.value.currentMonthRentStatus
                         if (rent.status == RentPaymentStatus.UNPAID) {
                             onRentUnpaidHook(account.householdId, account.userId, ledgerRes.value.household.timezone)
                         } else {
                             onRentPaidHook(account.householdId, account.userId, rent.yearMonth)
                         }
+                        _syncBannerState.value = SyncBannerState.Idle
                         RemoteResult.Success(
                             SessionState(
                                 householdId = account.householdId,
@@ -239,35 +265,77 @@ class AutoSplitRepository(
         val session = sessionPreferences.sessionFlow.first()
         var token = session.authToken
         if (token.isNullOrBlank() && !session.refreshToken.isNullOrBlank() && authRemoteGateway.isConfigured) {
-            val refreshed = authRemoteGateway.refreshSession(session.refreshToken)
-            if (refreshed is RemoteResult.Success) {
-                token = refreshed.value.accessToken
-                sessionPreferences.saveSession(
-                    householdId = refreshed.value.householdId,
-                    signedInMemberId = refreshed.value.userId,
-                    authToken = refreshed.value.accessToken,
-                    refreshToken = refreshed.value.refreshToken,
-                    userEmail = refreshed.value.email
-                )
-            }
+            token = refreshAndPersistToken(session.refreshToken)
         }
         if (token.isNullOrBlank()) {
             val failure = RemoteResult.Failure(
-                RemoteFailureReason.NOT_CONFIGURED,
-                if (ledgerRemoteGateway.isConfigured) "Sign in to sync with cloud ledger."
+                if (ledgerRemoteGateway.isConfigured) RemoteFailureReason.UNAUTHORIZED else RemoteFailureReason.NOT_CONFIGURED,
+                if (ledgerRemoteGateway.isConfigured) "Session expired. Sign in again to sync with cloud ledger."
                 else "Cloud backend is not configured yet. Changes stay saved locally."
             )
-            _syncBannerState.value = SyncBannerState.Error(failure.message)
+            _syncBannerState.value = if (ledgerRemoteGateway.isConfigured) {
+                SyncBannerState.AuthExpired(failure.message)
+            } else {
+                SyncBannerState.Error(failure.message)
+            }
             return failure
         }
 
         _syncBannerState.value = SyncBannerState.Syncing
-        // Push pending operations for THIS user first before pulling remote snapshot
-        processQueueForUser(signedInMemberId)
+        // Push pending operations for THIS user first before pulling remote delta
+        val queueOutcome = drainQueueInternal(signedInMemberId)
+        if (queueOutcome == QueueWorkerOutcome.AUTH_EXPIRED) {
+            val msg = "Session expired. Sign in again to upload queued expenses."
+            _syncBannerState.value = SyncBannerState.AuthExpired(msg)
+            return RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, msg)
+        }
 
-        return when (val res = ledgerRemoteGateway.fetchHouseholdLedger(token, signedInMemberId, householdId)) {
+        // Re-read possibly refreshed access token after queue push
+        val activeToken = sessionPreferences.sessionFlow.first().authToken ?: token
+
+        var metaRes = ledgerRemoteGateway.fetchHouseholdMetadata(activeToken, signedInMemberId, householdId)
+        if (metaRes is RemoteResult.Failure && metaRes.reason == RemoteFailureReason.UNAUTHORIZED) {
+            val freshToken = sessionPreferences.sessionFlow.first().refreshToken?.let { refreshAndPersistToken(it) }
+            if (freshToken != null) {
+                metaRes = ledgerRemoteGateway.fetchHouseholdMetadata(freshToken, signedInMemberId, householdId)
+            }
+        }
+
+        return when (val res = metaRes) {
             is RemoteResult.Success -> {
-                reconcileRemoteSnapshotForUser(signedInMemberId, res.value)
+                val latestToken = sessionPreferences.sessionFlow.first().authToken ?: activeToken
+                val cursorKey = cacheKey(signedInMemberId, householdId)
+                val initialCursor = dao.getSyncCursor(cursorKey)?.lastExpenseSeq ?: 0L
+
+                val householdEntity = res.value.household.toEntity(signedInMemberId)
+                val memberEntities = res.value.members.map { it.toEntity(signedInMemberId) }
+                val repaymentEntities = res.value.repayments.map { it.toEntity(signedInMemberId) }
+                val rentEntities = res.value.allRentStatuses.ifEmpty {
+                    listOf(res.value.currentMonthRentStatus)
+                }.map { it.toEntity(signedInMemberId) }
+
+                dao.reconcileHouseholdMetadataAndAuxiliary(
+                    household = householdEntity,
+                    members = memberEntities,
+                    remoteRepayments = repaymentEntities,
+                    remoteRentStatuses = rentEntities
+                )
+
+                val pullResult = pullIncrementalExpenses(
+                    accessToken = latestToken,
+                    signedInMemberId = signedInMemberId,
+                    householdId = householdId,
+                    fallbackExpensesIfCursorZero = if (initialCursor == 0L) res.value.expenses else emptyList()
+                )
+                if (pullResult is RemoteResult.Failure) {
+                    _syncBannerState.value = if (pullResult.reason == RemoteFailureReason.UNAUTHORIZED) {
+                        SyncBannerState.AuthExpired("Session expired. Sign in again to finish syncing.")
+                    } else {
+                        SyncBannerState.Error(pullResult.message)
+                    }
+                    return pullResult
+                }
+
                 _syncBannerState.value = SyncBannerState.Idle
                 val rent = res.value.currentMonthRentStatus
                 if (rent.status == RentPaymentStatus.PAID) {
@@ -276,10 +344,81 @@ class AutoSplitRepository(
                 RemoteResult.Success(Unit)
             }
             is RemoteResult.Failure -> {
-                _syncBannerState.value = SyncBannerState.Error(res.message)
+                _syncBannerState.value = if (res.reason == RemoteFailureReason.UNAUTHORIZED) {
+                    SyncBannerState.AuthExpired("Session expired. Sign in again to sync with cloud ledger.")
+                } else {
+                    SyncBannerState.Error(res.message)
+                }
                 res
             }
         }
+    }
+
+    private suspend fun refreshAndPersistToken(refreshToken: String): String? {
+        if (!authRemoteGateway.isConfigured) return null
+        return when (val refreshed = authRemoteGateway.refreshSession(refreshToken)) {
+            is RemoteResult.Success -> {
+                sessionPreferences.saveSession(
+                    householdId = refreshed.value.householdId,
+                    signedInMemberId = refreshed.value.userId,
+                    authToken = refreshed.value.accessToken,
+                    refreshToken = refreshed.value.refreshToken,
+                    userEmail = refreshed.value.email
+                )
+                refreshed.value.accessToken
+            }
+            is RemoteResult.Failure -> null
+        }
+    }
+
+    private suspend fun pullIncrementalExpenses(
+        accessToken: String,
+        signedInMemberId: String,
+        householdId: String,
+        fallbackExpensesIfCursorZero: List<ExpenseRecord> = emptyList()
+    ): RemoteResult<Unit> {
+        val cursorKey = cacheKey(signedInMemberId, householdId)
+        var afterSeq = dao.getSyncCursor(cursorKey)?.lastExpenseSeq ?: 0L
+        var anyPageReceived = false
+        var guard = 0
+        do {
+            guard++
+            when (val pageRes = ledgerRemoteGateway.pullHouseholdExpensesSince(accessToken, householdId, afterSeq, 50)) {
+                is RemoteResult.Failure -> return pageRes
+                is RemoteResult.Success -> {
+                    val page = pageRes.value
+                    if (page.items.isNotEmpty()) {
+                        anyPageReceived = true
+                    }
+                    val entities = page.items.map { it.toEntities(signedInMemberId) }
+                    dao.applyExpensePageWithCursorAtomic(
+                        ownerUserId = signedInMemberId,
+                        householdId = householdId,
+                        cursorCacheKey = cursorKey,
+                        newCursorSeq = page.nextCursor,
+                        expensesPage = entities
+                    )
+                    if (!page.hasMore || page.nextCursor <= afterSeq && page.items.isEmpty()) {
+                        break
+                    }
+                    afterSeq = page.nextCursor
+                }
+            }
+        } while (guard < 200)
+
+        // Backwards-compatible safeguard when using a test fake that only implements fetchHouseholdLedger
+        if (!anyPageReceived && afterSeq == 0L && fallbackExpensesIfCursorZero.isNotEmpty()) {
+            val entities = fallbackExpensesIfCursorZero.map { it.toEntities(signedInMemberId) }
+            val maxSeq = fallbackExpensesIfCursorZero.maxOfOrNull { it.syncSeq } ?: 0L
+            dao.applyExpensePageWithCursorAtomic(
+                ownerUserId = signedInMemberId,
+                householdId = householdId,
+                cursorCacheKey = cursorKey,
+                newCursorSeq = maxSeq,
+                expensesPage = entities
+            )
+        }
+        return RemoteResult.Success(Unit)
     }
 
     fun dismissSyncBanner() {
@@ -711,20 +850,69 @@ class AutoSplitRepository(
      * [QueuedOperationEntity.originatingUserId], preventing cross-account execution on account switch.
      */
     suspend fun processQueueForUser(expectedUserId: String): Boolean {
-        val session = sessionPreferences.sessionFlow.first()
-        if (session.signedInMemberId != expectedUserId || session.authToken.isNullOrBlank()) {
-            return false
-        }
-        if (!ledgerRemoteGateway.isConfigured) return false
+        return drainQueueInternal(expectedUserId) == QueueWorkerOutcome.COMPLETED
+    }
 
-        val queued = dao.getQueuedOperationsForUser(expectedUserId)
+    suspend fun drainQueueForWorker(expectedUserId: String): QueueWorkerOutcome {
+        return drainQueueInternal(expectedUserId)
+    }
+
+    private suspend fun drainQueueInternal(expectedUserId: String): QueueWorkerOutcome {
+        val session = sessionPreferences.sessionFlow.first()
+        if (session.signedInMemberId != expectedUserId) {
+            return QueueWorkerOutcome.RETRY_LATER
+        }
+        var token = session.authToken
+        if (token.isNullOrBlank() && !session.refreshToken.isNullOrBlank()) {
+            token = refreshAndPersistToken(session.refreshToken)
+        }
+        if (token.isNullOrBlank()) {
+            return QueueWorkerOutcome.AUTH_EXPIRED
+        }
+        if (!ledgerRemoteGateway.isConfigured) return QueueWorkerOutcome.RETRY_LATER
+
+        val queued = dao.getUnblockedQueuedOperationsForUser(expectedUserId)
         var allSucceeded = true
         for (op in queued) {
-            if (!processSingleOperationWithToken(op, session.authToken)) {
-                allSucceeded = false
+            val activeSession = sessionPreferences.sessionFlow.first()
+            if (activeSession.signedInMemberId != expectedUserId) {
+                return QueueWorkerOutcome.RETRY_LATER
+            }
+            val currentToken = activeSession.authToken ?: token
+            val outcome = processSingleOperationWithToken(op, currentToken, activeSession.refreshToken)
+            when (outcome) {
+                OperationOutcome.DONE -> Unit
+                OperationOutcome.RETRY_LATER -> allSucceeded = false
+                OperationOutcome.AUTH_EXPIRED -> return QueueWorkerOutcome.AUTH_EXPIRED
             }
         }
-        return allSucceeded
+        return if (allSucceeded) QueueWorkerOutcome.COMPLETED else QueueWorkerOutcome.RETRY_LATER
+    }
+
+    private enum class OperationOutcome {
+        DONE,
+        RETRY_LATER,
+        AUTH_EXPIRED
+    }
+
+    suspend fun retryFailedExpenseSync(signedInMemberId: String, expenseId: String): RemoteResult<Unit> {
+        val exp = dao.getExpenseWithSharesById(signedInMemberId, expenseId)?.toDomain()
+            ?: return RemoteResult.Failure(RemoteFailureReason.SERVER_ERROR, "Expense not found locally.")
+        dao.resetQueuedExpenseForRetryAtomic(
+            operationId = exp.clientOperationId,
+            cacheKey = cacheKey(signedInMemberId, expenseId)
+        )
+        return refreshLedger(exp.householdId, signedInMemberId)
+    }
+
+    suspend fun discardFailedExpense(signedInMemberId: String, expenseId: String) {
+        val exp = dao.getExpenseWithSharesById(signedInMemberId, expenseId)?.toDomain() ?: return
+        if (exp.syncStatus != SyncStatus.SYNCED) {
+            dao.discardPendingExpenseAtomic(
+                operationId = exp.clientOperationId,
+                cacheKey = cacheKey(signedInMemberId, expenseId)
+            )
+        }
     }
 
     private suspend fun processSingleOperationIfOnline(op: QueuedOperationEntity): Boolean {
@@ -733,42 +921,90 @@ class AutoSplitRepository(
             return false
         }
         if (!ledgerRemoteGateway.isConfigured) return false
-        return processSingleOperationWithToken(op, session.authToken)
+        return processSingleOperationWithToken(op, session.authToken, session.refreshToken) == OperationOutcome.DONE
     }
 
     private suspend fun processSingleOperationWithToken(
         op: QueuedOperationEntity,
-        accessToken: String
-    ): Boolean {
+        initialAccessToken: String,
+        refreshToken: String?
+    ): OperationOutcome {
         val type = runCatching { QueuedOperationType.valueOf(op.operationType) }.getOrNull()
-            ?: return false
+            ?: return OperationOutcome.RETRY_LATER
         val payload = runCatching { JSONObject(op.payloadJson) }.getOrDefault(JSONObject())
+        var accessToken = initialAccessToken
 
         val result: RemoteResult<Unit> = when (type) {
             QueuedOperationType.CREATE_EXPENSE -> {
                 val exp = dao.getExpenseWithSharesById(op.originatingUserId, op.targetRecordId)?.toDomain()
-                    ?: return true.also { dao.deleteQueuedOperation(op.operationId) }
-                ledgerRemoteGateway.createExpenseAtomic(accessToken, exp).also { res ->
-                    if (res is RemoteResult.Success) {
-                        dao.updateExpenseSyncState(
-                            cacheKey = cacheKey(op.originatingUserId, exp.id),
-                            syncStatus = SyncStatus.SYNCED.name,
-                            syncError = null,
-                            conflictJson = null
+                    ?: return OperationOutcome.DONE.also { dao.deleteQueuedOperation(op.operationId) }
+                var res = ledgerRemoteGateway.createExpenseAtomic(accessToken, exp)
+                if (res is RemoteResult.Failure && res.reason == RemoteFailureReason.UNAUTHORIZED && !refreshToken.isNullOrBlank()) {
+                    val fresh = refreshAndPersistToken(refreshToken)
+                    if (fresh != null) {
+                        accessToken = fresh
+                        res = ledgerRemoteGateway.createExpenseAtomic(accessToken, exp)
+                    }
+                }
+                when (res) {
+                    is RemoteResult.Success -> {
+                        val (committedEntity, committedShares, _) = res.value.toEntities(op.originatingUserId)
+                        dao.mergeCommittedExpenseAtomic(
+                            operationId = op.operationId,
+                            committed = committedEntity,
+                            shares = committedShares
                         )
-                    } else if (res is RemoteResult.Failure && res.reason == RemoteFailureReason.FORBIDDEN) {
-                        dao.updateExpenseSyncState(
-                            cacheKey = cacheKey(op.originatingUserId, exp.id),
-                            syncStatus = SyncStatus.SYNC_FAILED.name,
-                            syncError = res.message,
-                            conflictJson = null
-                        )
+                        return OperationOutcome.DONE
+                    }
+                    is RemoteResult.Failure -> {
+                        when (res.reason) {
+                            RemoteFailureReason.UNAUTHORIZED -> {
+                                dao.updateExpenseSyncState(
+                                    cacheKey = cacheKey(op.originatingUserId, exp.id),
+                                    syncStatus = SyncStatus.SYNC_FAILED.name,
+                                    syncError = "Session expired. Sign in again to upload this expense.",
+                                    conflictJson = null
+                                )
+                                return OperationOutcome.AUTH_EXPIRED
+                            }
+                            RemoteFailureReason.CONFLICT -> {
+                                val conflict = ExpenseConflictInfo(
+                                    localDescription = exp.description,
+                                    localAmountPaise = exp.amountPaise,
+                                    localPayerId = exp.payerId,
+                                    localPurchaseDateIso = exp.purchaseDateIso,
+                                    localShares = exp.participantShares,
+                                    serverVersion = exp.version,
+                                    message = res.message
+                                )
+                                dao.markExpenseSyncRejectedAtomic(
+                                    operationId = op.operationId,
+                                    cacheKey = cacheKey(op.originatingUserId, exp.id),
+                                    errorMessage = res.message,
+                                    conflictJson = encodeConflictJson(conflict)
+                                )
+                                return OperationOutcome.DONE
+                            }
+                            RemoteFailureReason.FORBIDDEN,
+                            RemoteFailureReason.VALIDATION_ERROR -> {
+                                dao.markExpenseSyncRejectedAtomic(
+                                    operationId = op.operationId,
+                                    cacheKey = cacheKey(op.originatingUserId, exp.id),
+                                    errorMessage = res.message,
+                                    conflictJson = null
+                                )
+                                return OperationOutcome.DONE
+                            }
+                            RemoteFailureReason.OFFLINE,
+                            RemoteFailureReason.SERVER_ERROR,
+                            RemoteFailureReason.NOT_CONFIGURED -> res
+                        }
                     }
                 }
             }
             QueuedOperationType.EDIT_EXPENSE -> {
                 val exp = dao.getExpenseWithSharesById(op.originatingUserId, op.targetRecordId)?.toDomain()
-                    ?: return true.also { dao.deleteQueuedOperation(op.operationId) }
+                    ?: return OperationOutcome.DONE.also { dao.deleteQueuedOperation(op.operationId) }
                 val expectedVersion = payload.optInt("expectedVersion", (exp.version - 1).coerceAtLeast(1))
                 when (val res = ledgerRemoteGateway.editExpenseAtomic(accessToken, exp, expectedVersion)) {
                     is RemoteResult.Success -> {
@@ -797,9 +1033,11 @@ class AutoSplitRepository(
                                 syncError = res.message,
                                 conflictJson = encodeConflictJson(conflict)
                             )
-                            // Remove stalled edit op from queue once conflict is surfaced on the record
                             dao.deleteQueuedOperation(op.operationId)
-                            return true
+                            return OperationOutcome.DONE
+                        }
+                        if (res.reason == RemoteFailureReason.UNAUTHORIZED) {
+                            return OperationOutcome.AUTH_EXPIRED
                         }
                         res
                     }
@@ -807,7 +1045,7 @@ class AutoSplitRepository(
             }
             QueuedOperationType.REPORT_SETTLEMENT -> {
                 val rep = dao.getRepaymentById(op.originatingUserId, op.targetRecordId)?.toDomain()
-                    ?: return true.also { dao.deleteQueuedOperation(op.operationId) }
+                    ?: return OperationOutcome.DONE.also { dao.deleteQueuedOperation(op.operationId) }
                 ledgerRemoteGateway.reportSettlementAtomic(accessToken, rep).also { res ->
                     if (res is RemoteResult.Success) {
                         dao.updateRepaymentSyncState(
@@ -864,11 +1102,15 @@ class AutoSplitRepository(
         return when (result) {
             is RemoteResult.Success -> {
                 dao.deleteQueuedOperation(op.operationId)
-                true
+                OperationOutcome.DONE
             }
             is RemoteResult.Failure -> {
-                dao.updateQueuedOperationError(op.operationId, result.message)
-                false
+                if (result.reason == RemoteFailureReason.UNAUTHORIZED) {
+                    OperationOutcome.AUTH_EXPIRED
+                } else {
+                    dao.updateQueuedOperationError(op.operationId, result.message)
+                    OperationOutcome.RETRY_LATER
+                }
             }
         }
     }

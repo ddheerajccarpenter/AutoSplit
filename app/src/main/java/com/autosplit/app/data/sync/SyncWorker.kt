@@ -10,6 +10,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.autosplit.app.AutoSplitApplication
+import com.autosplit.app.data.repository.QueueWorkerOutcome
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -28,9 +29,17 @@ class SyncWorker(
             return Result.success()
         }
 
-        val queueDone = app.repository.processQueueForUser(userId)
-        app.repository.refreshLedger(householdId, userId)
-        return if (queueDone) Result.success() else Result.retry()
+        return when (app.repository.drainQueueForWorker(userId)) {
+            QueueWorkerOutcome.AUTH_EXPIRED -> Result.failure()
+            QueueWorkerOutcome.COMPLETED -> {
+                app.repository.refreshLedger(householdId, userId)
+                Result.success()
+            }
+            QueueWorkerOutcome.RETRY_LATER -> {
+                app.repository.refreshLedger(householdId, userId)
+                Result.retry()
+            }
+        }
     }
 
     companion object {

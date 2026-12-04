@@ -85,7 +85,8 @@ internal fun ExpenseWithShares.toDomain(): ExpenseRecord = ExpenseRecord(
         .getOrDefault(SyncStatus.WAITING_TO_SYNC),
     editHistory = history.map { it.toDomain() }.sortedByDescending { it.previousVersion },
     conflictInfo = expense.conflictJson?.let(::decodeConflictJson),
-    syncError = expense.syncError
+    syncError = expense.syncError,
+    syncSeq = expense.syncSeq
 )
 
 internal fun ExpenseEditHistoryEntity.toDomain(): ExpenseEditRecord = ExpenseEditRecord(
@@ -150,7 +151,8 @@ internal fun ExpenseRecord.toEntities(
         createdAtMillis = createdAtMillis,
         syncStatus = syncStatus.name,
         syncError = syncError,
-        conflictJson = conflictInfo?.let(::encodeConflictJson)
+        conflictJson = conflictInfo?.let(::encodeConflictJson),
+        syncSeq = syncSeq
     )
     val shareEntities = participantShares.map { (memberId, sharePaise) ->
         ExpenseShareEntity(

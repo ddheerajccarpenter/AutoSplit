@@ -89,7 +89,14 @@ data class ExpenseRecord(
     val syncStatus: SyncStatus,
     val editHistory: List<ExpenseEditRecord> = emptyList(),
     val conflictInfo: ExpenseConflictInfo? = null,
-    val syncError: String? = null
+    val syncError: String? = null,
+    val syncSeq: Long = 0L
+)
+
+data class ExpenseFeedPage(
+    val items: List<ExpenseRecord>,
+    val nextCursor: Long,
+    val hasMore: Boolean
 )
 
 data class RepaymentRecord(

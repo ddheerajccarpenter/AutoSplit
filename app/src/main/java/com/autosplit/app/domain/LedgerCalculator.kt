@@ -13,6 +13,8 @@ import com.autosplit.app.domain.model.MemberBalance
 import com.autosplit.app.domain.model.PeriodOverview
 import com.autosplit.app.domain.model.RepaymentConfirmationStatus
 import com.autosplit.app.domain.model.RepaymentRecord
+import java.time.Instant
+import java.time.ZoneId
 
 object LedgerCalculator {
 
@@ -35,6 +37,7 @@ object LedgerCalculator {
             .sortedWith(
                 compareByDescending<ExpenseRecord> { it.purchaseDateIso }
                     .thenByDescending { it.createdAtMillis }
+                    .thenBy { it.id }
             )
 
         val roomSpending = filtered.sumOf { it.amountPaise }
@@ -50,13 +53,28 @@ object LedgerCalculator {
 
     fun computeActivity(
         expenses: List<ExpenseRecord>,
-        repayments: List<RepaymentRecord>
+        repayments: List<RepaymentRecord>,
+        timezoneId: String = HouseholdDefaults.TIMEZONE
     ): List<ActivityEntry> {
+        val zone = runCatching { ZoneId.of(timezoneId) }
+            .getOrElse { ZoneId.of(HouseholdDefaults.TIMEZONE) }
         val items = buildList(expenses.size + repayments.size) {
             expenses.forEach { add(ActivityEntry.Purchase(it)) }
             repayments.forEach { add(ActivityEntry.Repayment(it)) }
         }
-        return items.sortedByDescending { it.createdAtMillis }
+        return items.sortedWith(
+            compareByDescending<ActivityEntry> { entry ->
+                when (entry) {
+                    is ActivityEntry.Purchase -> entry.expense.purchaseDateIso
+                    is ActivityEntry.Repayment -> Instant.ofEpochMilli(entry.repayment.createdAtMillis)
+                        .atZone(zone)
+                        .toLocalDate()
+                        .toString()
+                }
+            }
+                .thenByDescending { it.createdAtMillis }
+                .thenBy { it.id }
+        )
     }
 
     /**

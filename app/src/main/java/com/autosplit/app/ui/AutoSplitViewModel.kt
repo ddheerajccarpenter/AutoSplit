@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.autosplit.app.core.time.SpendingPeriod
 import com.autosplit.app.data.local.prefs.SessionState
 import com.autosplit.app.data.remote.RemoteResult
+import com.autosplit.app.data.remote.SupabaseRealtimeClient
 import com.autosplit.app.data.repository.AutoSplitRepository
 import com.autosplit.app.data.repository.SyncBannerState
 import com.autosplit.app.data.update.AppUpdateManager
@@ -71,8 +72,24 @@ sealed interface UpdateCheckUiState {
 
 class AutoSplitViewModel(
     private val repository: AutoSplitRepository,
-    private val appUpdateManager: AppUpdateManager
+    private val appUpdateManager: AppUpdateManager,
+    private val realtimeClient: SupabaseRealtimeClient? = null
 ) : ViewModel() {
+
+    init {
+        if (realtimeClient != null) {
+            viewModelScope.launch {
+                realtimeClient.expenseEvents.collect { eventHouseholdId ->
+                    val current = sessionState.value
+                    val hId = current?.householdId
+                    val mId = current?.signedInMemberId
+                    if (hId != null && mId != null && hId == eventHouseholdId) {
+                        repository.refreshLedger(hId, mId)
+                    }
+                }
+            }
+        }
+    }
 
     val sessionState: StateFlow<SessionState?> = repository.sessionFlow
         .map<SessionState, SessionState?> { it }
@@ -156,7 +173,11 @@ class AutoSplitViewModel(
                         householdId = snap.household.id,
                         signedInMemberId = snap.signedInMember.id,
                         membersById = snap.members.associateBy { it.id },
-                        entries = LedgerCalculator.computeActivity(snap.expenses, snap.repayments)
+                        entries = LedgerCalculator.computeActivity(
+                            expenses = snap.expenses,
+                            repayments = snap.repayments,
+                            timezoneId = snap.household.timezone
+                        )
                     )
                 )
             }
@@ -213,6 +234,31 @@ class AutoSplitViewModel(
         val mId = session.signedInMemberId ?: return
         viewModelScope.launch {
             repository.refreshLedger(hId, mId)
+        }
+    }
+
+    fun startRealtimeSync() {
+        val current = sessionState.value ?: return
+        val hId = current.householdId ?: return
+        val token = current.authToken ?: return
+        realtimeClient?.connect(hId, token)
+    }
+
+    fun stopRealtimeSync() {
+        realtimeClient?.disconnect()
+    }
+
+    fun retryFailedExpense(expenseId: String) {
+        val mId = sessionState.value?.signedInMemberId ?: return
+        viewModelScope.launch {
+            repository.retryFailedExpenseSync(mId, expenseId)
+        }
+    }
+
+    fun discardFailedExpense(expenseId: String) {
+        val mId = sessionState.value?.signedInMemberId ?: return
+        viewModelScope.launch {
+            repository.discardFailedExpense(mId, expenseId)
         }
     }
 
@@ -412,11 +458,12 @@ class AutoSplitViewModel(
 
     class Factory(
         private val repository: AutoSplitRepository,
-        private val appUpdateManager: AppUpdateManager
+        private val appUpdateManager: AppUpdateManager,
+        private val realtimeClient: SupabaseRealtimeClient? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return AutoSplitViewModel(repository, appUpdateManager) as T
+            return AutoSplitViewModel(repository, appUpdateManager, realtimeClient) as T
         }
     }
 }

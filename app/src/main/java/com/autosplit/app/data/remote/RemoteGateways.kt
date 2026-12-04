@@ -1,6 +1,7 @@
 package com.autosplit.app.data.remote
 
 import com.autosplit.app.BuildConfig
+import com.autosplit.app.domain.model.ExpenseFeedPage
 import com.autosplit.app.domain.model.ExpenseRecord
 import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.MonthlyRentStatus
@@ -21,6 +22,7 @@ enum class RemoteFailureReason {
     UNAUTHORIZED,
     FORBIDDEN,
     CONFLICT,
+    VALIDATION_ERROR,
     SERVER_ERROR
 }
 
@@ -44,7 +46,15 @@ interface AuthRemoteGateway {
 interface LedgerRemoteGateway {
     val isConfigured: Boolean
     suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot>
-    suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<Unit>
+    suspend fun fetchHouseholdMetadata(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot> =
+        fetchHouseholdLedger(accessToken, userId, householdId)
+    suspend fun pullHouseholdExpensesSince(
+        accessToken: String,
+        householdId: String,
+        afterSeq: Long,
+        limit: Int = 50
+    ): RemoteResult<ExpenseFeedPage> = RemoteResult.Success(ExpenseFeedPage(emptyList(), afterSeq, false))
+    suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<ExpenseRecord>
     suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int): RemoteResult<Int>
     suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord): RemoteResult<Unit>
     suspend fun confirmSettlementAtomic(accessToken: String, settlementId: String, received: Boolean): RemoteResult<RepaymentConfirmationStatus>

@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ExpenseEditHistoryEntity::class,
         RepaymentEntity::class,
         MonthlyRentStatusEntity::class,
-        QueuedOperationEntity::class
+        QueuedOperationEntity::class,
+        SyncCursorEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AutoSplitDatabase : RoomDatabase() {
@@ -192,6 +193,29 @@ abstract class AutoSplitDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_queued_operations_v2_originatingUserId` ON `queued_operations_v2` (`originatingUserId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_queued_operations_v2_createdAtMillis` ON `queued_operations_v2` (`createdAtMillis`)")
+            }
+        }
+
+        /**
+         * Preserves Phase 2 expenses, shares, repayments, rent states, and queued offline operations
+         * while adding monotonic expense sync cursors and blocked-operation tracking.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `expenses_v2` ADD COLUMN `syncSeq` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `queued_operations_v2` ADD COLUMN `isBlocked` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_cursors_v3` (
+                        `cacheKey` TEXT NOT NULL,
+                        `ownerUserId` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `lastExpenseSeq` INTEGER NOT NULL,
+                        PRIMARY KEY(`cacheKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_cursors_v3_ownerUserId` ON `sync_cursors_v3` (`ownerUserId`)")
             }
         }
     }

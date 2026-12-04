@@ -1,5 +1,9 @@
 package com.autosplit.app.navigation
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -7,10 +11,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -82,6 +91,51 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
         currentRoute == it.route || (it == TopLevelDestination.ACTIVITY && currentRoute.startsWith("activity"))
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.retrySyncOrLoad()
+                    viewModel.startRealtimeSync()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.stopRealtimeSync()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopRealtimeSync()
+        }
+    }
+
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                viewModel.retrySyncOrLoad()
+                viewModel.startRealtimeSync()
+            }
+        }
+        if (cm != null) {
+            runCatching {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(request, callback)
+            }
+        }
+        onDispose {
+            if (cm != null) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
@@ -98,6 +152,7 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
                     onShiftPeriod = viewModel::shiftPeriodOffset,
                     onRetry = viewModel::retrySyncOrLoad,
                     onDismissSyncBanner = viewModel::dismissSyncBanner,
+                    onSignInAgain = viewModel::signOut,
                     onMarkMyRentPaid = viewModel::markMyRentPaid,
                     onDismissRentPopup = viewModel::dismissRentPopupForMonth,
                     onOpenAccount = { navController.navigate(ROUTE_ACCOUNT) },
@@ -125,7 +180,12 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
                 ActivityScreen(
                     activityState = activityState,
                     initialSelectedExpenseId = expenseId,
+                    syncBannerState = syncBannerState,
                     onRetry = viewModel::retrySyncOrLoad,
+                    onDismissSyncBanner = viewModel::dismissSyncBanner,
+                    onSignInAgain = viewModel::signOut,
+                    onRetryFailedExpense = viewModel::retryFailedExpense,
+                    onDiscardFailedExpense = viewModel::discardFailedExpense,
                     onEditExpense = { editId ->
                         navController.navigate("edit_expense/$editId")
                     },
