@@ -354,7 +354,7 @@ class AutoSplitScreensTest {
         composeRule.onNodeWithText("Recorded by You").assertExists()
         composeRule.onNodeWithText("Former member (m-fo)").assertExists()
         composeRule.onNodeWithText("Forbidden: membership revoked").assertExists()
-        composeRule.onNodeWithText("Retry upload").performClick()
+        composeRule.onNodeWithText("Retry upload").performScrollTo().performClick()
         assertTrue(retriedId == "e-failed")
 
         // Delete opens confirmation with identifying details; Cancel preserves; Delete confirms
