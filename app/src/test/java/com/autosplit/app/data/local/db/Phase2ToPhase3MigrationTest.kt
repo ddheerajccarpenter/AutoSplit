@@ -69,9 +69,13 @@ class Phase2ToPhase3MigrationTest {
             rawDb.close()
             helper.close()
 
-            // Reopen with Room v3 + MIGRATION_2_3
+            // Reopen with Room v4 + MIGRATION_2_3 + MIGRATION_3_4
             val roomDb = Room.databaseBuilder(context, AutoSplitDatabase::class.java, dbName)
-                .addMigrations(AutoSplitDatabase.MIGRATION_1_2, AutoSplitDatabase.MIGRATION_2_3)
+                .addMigrations(
+                    AutoSplitDatabase.MIGRATION_1_2,
+                    AutoSplitDatabase.MIGRATION_2_3,
+                    AutoSplitDatabase.MIGRATION_3_4
+                )
                 .allowMainThreadQueries()
                 .build()
 
@@ -83,6 +87,7 @@ class Phase2ToPhase3MigrationTest {
             assertEquals(1500L, migrated.expense.amountPaise)
             assertEquals("WAITING_TO_SYNC", migrated.expense.syncStatus)
             assertEquals(0L, migrated.expense.syncSeq)
+            assertFalse(migrated.expense.isDeleted)
             assertEquals(3, migrated.shares.size)
 
             val queue = dao.getUnblockedQueuedOperationsForUser("u1")

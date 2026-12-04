@@ -43,7 +43,11 @@ class AutoSplitApplication : Application() {
             AutoSplitDatabase::class.java,
             "autosplit.db"
         )
-            .addMigrations(AutoSplitDatabase.MIGRATION_1_2, AutoSplitDatabase.MIGRATION_2_3)
+            .addMigrations(
+                AutoSplitDatabase.MIGRATION_1_2,
+                AutoSplitDatabase.MIGRATION_2_3,
+                AutoSplitDatabase.MIGRATION_3_4
+            )
             .build()
 
         sessionPreferences = SessionPreferences(applicationContext)

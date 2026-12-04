@@ -18,6 +18,7 @@ import com.autosplit.app.domain.model.BalanceSummary
 import com.autosplit.app.domain.model.CounterpartyBalanceDetail
 import com.autosplit.app.domain.model.ExpenseRecord
 import com.autosplit.app.domain.model.HouseholdConfig
+import com.autosplit.app.domain.model.HouseholdDefaults
 import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
@@ -48,6 +49,7 @@ data class HomeUiData(
 data class ActivityUiData(
     val householdId: String,
     val signedInMemberId: String,
+    val timezoneId: String = HouseholdDefaults.TIMEZONE,
     val membersById: Map<String, Member>,
     val entries: List<ActivityEntry>
 )
@@ -99,7 +101,7 @@ class AutoSplitViewModel(
             initialValue = null
         )
 
-    private val _selectedPeriod = MutableStateFlow(SpendingPeriod.MONTH)
+    private val _selectedPeriod = MutableStateFlow(SpendingPeriod.DAY)
     val selectedPeriod: StateFlow<SpendingPeriod> = _selectedPeriod.asStateFlow()
 
     private val _periodOffset = MutableStateFlow(0)
@@ -172,6 +174,7 @@ class AutoSplitViewModel(
                     ActivityUiData(
                         householdId = snap.household.id,
                         signedInMemberId = snap.signedInMember.id,
+                        timezoneId = snap.household.timezone,
                         membersById = snap.members.associateBy { it.id },
                         entries = LedgerCalculator.computeActivity(
                             expenses = snap.expenses,
@@ -221,11 +224,27 @@ class AutoSplitViewModel(
     fun selectPeriod(period: SpendingPeriod) {
         _selectedPeriod.value = period
         _periodOffset.value = 0
+        refreshHomeForCurrentPeriod()
     }
 
     fun shiftPeriodOffset(delta: Int) {
         val next = (_periodOffset.value + delta).coerceAtMost(0)
         _periodOffset.value = next
+        refreshHomeForCurrentPeriod()
+    }
+
+    fun refreshHomeForCurrentPeriod() {
+        val session = sessionState.value ?: return
+        val hId = session.householdId ?: return
+        val mId = session.signedInMemberId ?: return
+        viewModelScope.launch {
+            repository.refreshHomeForPeriod(
+                householdId = hId,
+                signedInMemberId = mId,
+                period = _selectedPeriod.value,
+                periodOffset = _periodOffset.value
+            )
+        }
     }
 
     fun retrySyncOrLoad() {
@@ -302,6 +321,18 @@ class AutoSplitViewModel(
         }
     }
 
+    fun setDarkTheme(isDark: Boolean) {
+        viewModelScope.launch {
+            repository.setDarkTheme(isDark)
+        }
+    }
+
+    fun initializeThemeIfUnset(systemIsDark: Boolean) {
+        viewModelScope.launch {
+            repository.initializeThemeIfUnset(systemIsDark)
+        }
+    }
+
     suspend fun saveExpense(
         householdId: String,
         signedInMemberId: String,
@@ -343,6 +374,18 @@ class AutoSplitViewModel(
             newPayerId = newPayerId,
             newPurchaseDateIso = newPurchaseDateIso,
             orderedParticipantIds = orderedParticipantIds
+        )
+    }
+
+    suspend fun deleteExpense(
+        householdId: String,
+        signedInMemberId: String,
+        expenseId: String
+    ): Result<Unit> {
+        return repository.deleteExpense(
+            householdId = householdId,
+            signedInMemberId = signedInMemberId,
+            expenseId = expenseId
         )
     }
 

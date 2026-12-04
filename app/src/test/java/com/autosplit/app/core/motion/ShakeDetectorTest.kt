@@ -39,4 +39,16 @@ class ShakeDetectorTest {
         // Next peak arrives 800ms later (past 550ms window) -> restarts peak count instead of triggering
         assertFalse(evaluator.onAcceleration(2.6f * g, 0f, 0f, 1_800L))
     }
+
+    @Test
+    fun shakeEvaluator_debouncesClusteredAccelerometerSamplesWithinMinimumSeparation() {
+        val evaluator = ShakeSignalEvaluator()
+        val g = SensorManager.GRAVITY_EARTH
+
+        assertFalse(evaluator.onAcceleration(2.8f * g, 0f, 0f, 1_000L))
+        // 30ms later belongs to the same single bump (< 100ms min separation) -> ignored
+        assertFalse(evaluator.onAcceleration(2.7f * g, 0f, 0f, 1_030L))
+        // Distinct second shake peak 220ms later triggers
+        assertTrue(evaluator.onAcceleration(-2.7f * g, 0f, 0f, 1_220L))
+    }
 }

@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,7 @@ import com.autosplit.app.data.repository.AutoSplitRepository
 import com.autosplit.app.ui.AutoSplitViewModel
 import com.autosplit.app.ui.account.AccountScreen
 import com.autosplit.app.ui.activity.ActivityScreen
+import com.autosplit.app.ui.activity.PurchaseDetailScreen
 import com.autosplit.app.ui.addexpense.AddExpenseScreen
 import com.autosplit.app.ui.balances.BalancesScreen
 import com.autosplit.app.ui.home.HomeScreen
@@ -58,13 +60,14 @@ import com.autosplit.app.ui.theme.AutoSplitSpacing
 
 private const val ROUTE_ADD_EXPENSE = "add_expense?focusAmount={focusAmount}"
 private const val ROUTE_EDIT_EXPENSE = "edit_expense/{expenseId}"
+private const val ROUTE_PURCHASE_DETAIL = "purchase_detail/{expenseId}"
 private const val ROUTE_ACCOUNT = "account"
-private const val ROUTE_ACTIVITY_DETAIL = "activity?expenseId={expenseId}"
 
 @Composable
 fun AutoSplitAppRoot(
     repository: AutoSplitRepository,
-    viewModel: AutoSplitViewModel
+    viewModel: AutoSplitViewModel,
+    shortcutAddExpenseTrigger: Int = 0
 ) {
     val session by viewModel.sessionState.collectAsStateWithLifecycle()
 
@@ -82,7 +85,10 @@ fun AutoSplitAppRoot(
                 if (!currentSession.isAuthenticated) {
                     OnboardingScreen(repository = repository)
                 } else {
-                    AuthenticatedShell(viewModel = viewModel)
+                    AuthenticatedShell(
+                        viewModel = viewModel,
+                        shortcutAddExpenseTrigger = shortcutAddExpenseTrigger
+                    )
                 }
             }
         }
@@ -90,7 +96,10 @@ fun AutoSplitAppRoot(
 }
 
 @Composable
-private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
+private fun AuthenticatedShell(
+    viewModel: AutoSplitViewModel,
+    shortcutAddExpenseTrigger: Int = 0
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: TopLevelDestination.HOME.route
@@ -108,19 +117,48 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
 
     var shakePulseTrigger by remember { mutableIntStateOf(0) }
+    var lastHandledShortcutTrigger by remember { mutableIntStateOf(0) }
 
     // NavController is the single source of truth for the active top-level destination
     val selectedDestination = TopLevelDestination.entries.firstOrNull {
-        currentRoute == it.route || (it == TopLevelDestination.ACTIVITY && currentRoute.startsWith("activity"))
+        currentRoute == it.route
     }
 
-    // Hardware shake shortcut to jump straight to Amount (₹), controllable in Settings
+    fun popBackOnce() {
+        val currentState = navController.currentBackStackEntry?.lifecycle?.currentState
+        if (currentState == null || currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            navController.popBackStack()
+        }
+    }
+
+    fun popPastDeletedExpense(expenseId: String) {
+        val poppedDetail = navController.popBackStack(
+            route = "purchase_detail/$expenseId",
+            inclusive = true
+        )
+        if (!poppedDetail) {
+            popBackOnce()
+        }
+    }
+
+    LaunchedEffect(shortcutAddExpenseTrigger) {
+        if (shortcutAddExpenseTrigger > lastHandledShortcutTrigger) {
+            lastHandledShortcutTrigger = shortcutAddExpenseTrigger
+            if (!currentRoute.startsWith("add_expense") && !currentRoute.startsWith("edit_expense")) {
+                navController.navigate("add_expense?focusAmount=false") {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
+
+    // Hardware shake shortcut opens one blank Add Expense form while visible; preserves open drafts
     RememberForegroundShakeDetector(
         enabled = session?.shakeToAddEnabled ?: true,
         onShake = {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            shakePulseTrigger++
-            if (!currentRoute.startsWith("add_expense")) {
+            if (!currentRoute.startsWith("add_expense") && !currentRoute.startsWith("edit_expense")) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                shakePulseTrigger++
                 navController.navigate("add_expense?focusAmount=true") {
                     launchSingleTop = true
                 }
@@ -129,11 +167,18 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
     )
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, currentRoute) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    viewModel.retrySyncOrLoad()
+                    if (currentRoute == TopLevelDestination.HOME.route) {
+                        viewModel.refreshHomeForCurrentPeriod()
+                    } else if (currentRoute == TopLevelDestination.ACTIVITY.route ||
+                        currentRoute == TopLevelDestination.BALANCES.route ||
+                        currentRoute == ROUTE_ACCOUNT
+                    ) {
+                        viewModel.retrySyncOrLoad()
+                    }
                     viewModel.startRealtimeSync()
                 }
                 Lifecycle.Event.ON_STOP -> {
@@ -145,8 +190,11 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewModel.stopRealtimeSync()
         }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        onDispose { viewModel.stopRealtimeSync() }
     }
 
     val context = LocalContext.current
@@ -220,45 +268,33 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
                     syncBannerState = syncBannerState,
                     onSelectPeriod = viewModel::selectPeriod,
                     onShiftPeriod = viewModel::shiftPeriodOffset,
-                    onRetry = viewModel::retrySyncOrLoad,
+                    onRetry = viewModel::refreshHomeForCurrentPeriod,
                     onDismissSyncBanner = viewModel::dismissSyncBanner,
                     onSignInAgain = viewModel::signOut,
-                    onMarkMyRentPaid = viewModel::markMyRentPaid,
-                    onDismissRentPopup = viewModel::dismissRentPopupForMonth,
                     onOpenAccount = { navController.navigate(ROUTE_ACCOUNT) },
                     onOpenExpenseDetail = { expenseId ->
-                        navController.navigate("activity?expenseId=$expenseId") {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                        }
+                        navController.navigate("purchase_detail/$expenseId")
                     }
                 )
             }
 
             composable(
-                route = ROUTE_ACTIVITY_DETAIL,
-                arguments = listOf(
-                    navArgument("expenseId") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    }
-                ),
+                route = TopLevelDestination.ACTIVITY.route,
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None }
-            ) { entry ->
-                val expenseId = entry.arguments?.getString("expenseId")
+            ) {
+                LaunchedEffect(Unit) {
+                    viewModel.retrySyncOrLoad()
+                }
                 ActivityScreen(
                     activityState = activityState,
-                    initialSelectedExpenseId = expenseId,
                     syncBannerState = syncBannerState,
                     onRetry = viewModel::retrySyncOrLoad,
                     onDismissSyncBanner = viewModel::dismissSyncBanner,
                     onSignInAgain = viewModel::signOut,
-                    onRetryFailedExpense = viewModel::retryFailedExpense,
-                    onDiscardFailedExpense = viewModel::discardFailedExpense,
+                    onOpenExpenseDetail = { expenseId ->
+                        navController.navigate("purchase_detail/$expenseId")
+                    },
                     onEditExpense = { editId ->
                         navController.navigate("edit_expense/$editId")
                     },
@@ -271,12 +307,35 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None }
             ) {
+                LaunchedEffect(Unit) {
+                    viewModel.retrySyncOrLoad()
+                }
                 BalancesScreen(
                     balancesState = balancesState,
                     onRetry = viewModel::retrySyncOrLoad,
                     onReportUpiSettlementPaid = viewModel::reportUpiSettlementPaid,
                     onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt,
                     onStartCashfreeSettlement = viewModel::startCashfreeSettlement
+                )
+            }
+
+            composable(
+                route = ROUTE_PURCHASE_DETAIL,
+                arguments = listOf(navArgument("expenseId") { type = NavType.StringType })
+            ) { entry ->
+                val expenseId = entry.arguments?.getString("expenseId").orEmpty()
+                PurchaseDetailScreen(
+                    ledgerState = ledgerState,
+                    expenseId = expenseId,
+                    onBack = ::popBackOnce,
+                    onRetryLoad = viewModel::retrySyncOrLoad,
+                    onEditExpense = { editId ->
+                        navController.navigate("edit_expense/$editId")
+                    },
+                    onDeleteExpense = viewModel::deleteExpense,
+                    onDeleted = ::popBackOnce,
+                    onRetryFailedExpense = viewModel::retryFailedExpense,
+                    onDiscardFailedExpense = viewModel::discardFailedExpense
                 )
             }
 
@@ -305,10 +364,10 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
                     editingExpenseId = null,
                     focusAmountOnEntry = focusAmount,
                     shakePulseTrigger = shakePulseTrigger,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::popBackOnce,
                     onRetryLoad = viewModel::retrySyncOrLoad,
                     onSaveExpense = viewModel::saveExpense,
-                    onSaved = { navController.popBackStack() }
+                    onSaved = ::popBackOnce
                 )
             }
 
@@ -316,28 +375,35 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
                 route = ROUTE_EDIT_EXPENSE,
                 arguments = listOf(navArgument("expenseId") { type = NavType.StringType })
             ) { entry ->
-                val expenseId = entry.arguments?.getString("expenseId")
+                val expenseId = entry.arguments?.getString("expenseId").orEmpty()
                 AddExpenseScreen(
                     ledgerState = ledgerState,
                     editingExpenseId = expenseId,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::popBackOnce,
                     onRetryLoad = viewModel::retrySyncOrLoad,
                     onSaveExpense = viewModel::saveExpense,
                     onEditExpense = viewModel::editExpense,
-                    onSaved = { navController.popBackStack() }
+                    onDeleteExpense = viewModel::deleteExpense,
+                    onSaved = ::popBackOnce,
+                    onDeleted = { popPastDeletedExpense(expenseId) }
                 )
             }
 
             composable(ROUTE_ACCOUNT) {
+                LaunchedEffect(Unit) {
+                    viewModel.retrySyncOrLoad()
+                }
                 AccountScreen(
                     ledgerState = ledgerState,
                     session = session,
                     updateCheckState = updateCheckState,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::popBackOnce,
                     onRetryLoad = viewModel::retrySyncOrLoad,
                     onSavePaymentDetails = viewModel::updateMyPaymentDetails,
                     onToggleRentReminders = viewModel::setRentRemindersEnabled,
                     onToggleShakeToAdd = viewModel::setShakeToAddEnabled,
+                    onSelectDarkTheme = viewModel::setDarkTheme,
+                    onMarkMyRentPaid = viewModel::markMyRentPaid,
                     onChangePassword = viewModel::changePassword,
                     onCheckForUpdate = viewModel::checkForUpdate,
                     onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
@@ -367,13 +433,8 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
             FloatingBottomNavigationBar(
                 selectedDestination = selectedDestination,
                 onSelectDestination = { destination ->
-                    val targetRoute = if (destination == TopLevelDestination.ACTIVITY) {
-                        "activity"
-                    } else {
-                        destination.route
-                    }
                     if (destination != selectedDestination) {
-                        navController.navigate(targetRoute) {
+                        navController.navigate(destination.route) {
                             popUpTo(navController.graph.findStartDestination().id) {
                                 saveState = true
                             }

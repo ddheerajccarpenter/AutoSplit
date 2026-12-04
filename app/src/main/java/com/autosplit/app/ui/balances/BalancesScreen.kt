@@ -306,7 +306,7 @@ fun BalancesScreen(
         ModalBottomSheet(
             onDismissRequest = { if (!settlementBusy) activeCounterparty = null },
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier

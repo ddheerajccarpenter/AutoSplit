@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QueuedOperationEntity::class,
         SyncCursorEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AutoSplitDatabase : RoomDatabase() {
@@ -216,6 +216,16 @@ abstract class AutoSplitDatabase : RoomDatabase() {
                     """.trimIndent()
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_cursors_v3_ownerUserId` ON `sync_cursors_v3` (`ownerUserId`)")
+            }
+        }
+
+        /**
+         * Preserves existing local expenses, shares, edit histories, repayments, rent states,
+         * cursors, and queued operations while adding local soft-delete tombstone tracking.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `expenses_v2` ADD COLUMN `isDeleted` INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

@@ -8,6 +8,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.autosplit.app.core.motion.rememberReducedMotionEnabled
 
 val LocalExpressiveMotionEnabled = staticCompositionLocalOf { true }
+val LocalAutoSplitDarkTheme = staticCompositionLocalOf { false }
+val LocalAutoSplitExtendedColors = staticCompositionLocalOf { LightExtendedColors }
 
 @Composable
 fun AutoSplitTheme(
@@ -20,8 +22,17 @@ fun AutoSplitTheme(
     } else {
         AutoSplitLightColorScheme
     }
+    val extendedColors = if (darkTheme) {
+        DarkExtendedColors
+    } else {
+        LightExtendedColors
+    }
 
-    CompositionLocalProvider(LocalExpressiveMotionEnabled provides !reducedMotion) {
+    CompositionLocalProvider(
+        LocalExpressiveMotionEnabled provides !reducedMotion,
+        LocalAutoSplitDarkTheme provides darkTheme,
+        LocalAutoSplitExtendedColors provides extendedColors
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = AutoSplitTypography,

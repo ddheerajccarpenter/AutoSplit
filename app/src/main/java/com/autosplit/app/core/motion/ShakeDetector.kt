@@ -23,15 +23,18 @@ class ShakeSignalEvaluator(
     private val gForceThreshold: Float = 2.35f,
     private val windowMillis: Long = 550L,
     private val requiredPeaks: Int = 2,
-    private val cooldownMillis: Long = 1_500L
+    private val cooldownMillis: Long = 1_500L,
+    private val minPeakSeparationMillis: Long = 100L
 ) {
     private var peakCount = 0
     private var windowStartMs = 0L
+    private var lastAcceptedPeakMs = 0L
     private var lastTriggerMs = -cooldownMillis
 
     /**
      * Evaluates one accelerometer reading in m/s^2. Returns true only when [requiredPeaks]
-     * distinct acceleration spikes exceeding [gForceThreshold] occur within [windowMillis].
+     * distinct acceleration spikes exceeding [gForceThreshold] occur within [windowMillis]
+     * and separated by at least [minPeakSeparationMillis] (filtering single-bump clusters).
      */
     fun onAcceleration(x: Float, y: Float, z: Float, nowMillis: Long): Boolean {
         if (lastTriggerMs >= 0L && nowMillis - lastTriggerMs < cooldownMillis) {
@@ -43,13 +46,19 @@ class ShakeSignalEvaluator(
         }
         if (windowStartMs == 0L || nowMillis - windowStartMs > windowMillis) {
             windowStartMs = nowMillis
+            lastAcceptedPeakMs = nowMillis
             peakCount = 1
             return false
         }
+        if (nowMillis - lastAcceptedPeakMs < minPeakSeparationMillis) {
+            return false
+        }
+        lastAcceptedPeakMs = nowMillis
         peakCount += 1
         if (peakCount >= requiredPeaks) {
             peakCount = 0
             windowStartMs = 0L
+            lastAcceptedPeakMs = 0L
             lastTriggerMs = nowMillis
             return true
         }
@@ -59,6 +68,7 @@ class ShakeSignalEvaluator(
     fun reset() {
         peakCount = 0
         windowStartMs = 0L
+        lastAcceptedPeakMs = 0L
     }
 }
 

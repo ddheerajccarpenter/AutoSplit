@@ -6,9 +6,11 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,7 +46,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -52,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.autosplit.app.BuildConfig
 import com.autosplit.app.core.currency.PaiseMath
+import com.autosplit.app.core.motion.PressWeight
+import com.autosplit.app.core.motion.elasticClickable
 import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
 import com.autosplit.app.core.ui.LedgerErrorCard
@@ -61,8 +70,11 @@ import com.autosplit.app.data.local.prefs.SessionState
 import com.autosplit.app.data.remote.RemoteResult
 import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.LoadState
+import com.autosplit.app.domain.model.RentPaymentStatus
 import com.autosplit.app.ui.UpdateCheckUiState
+import com.autosplit.app.ui.home.formatYearMonthLabel
 import com.autosplit.app.ui.theme.AutoSplitSpacing
+import com.autosplit.app.ui.theme.LocalAutoSplitDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -81,6 +93,8 @@ fun AccountScreen(
     ) -> Result<Unit>,
     onToggleRentReminders: (Boolean) -> Unit,
     onToggleShakeToAdd: (Boolean) -> Unit = {},
+    onSelectDarkTheme: (Boolean) -> Unit = {},
+    onMarkMyRentPaid: () -> Unit = {},
     onChangePassword: suspend (String) -> RemoteResult<Unit>,
     onCheckForUpdate: () -> Unit,
     onDownloadAndInstallUpdate: (android.content.Context, com.autosplit.app.domain.model.AppUpdateInfo) -> Unit,
@@ -323,6 +337,197 @@ fun AccountScreen(
                             }
                         }
 
+                        // Appearance (Light / Dark mode)
+                        val isDark = LocalAutoSplitDarkTheme.current
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Appearance",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = "Initialized from your device theme on first use and remembered across restarts.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        listOf(false to "Light", true to "Dark").forEach { (darkOption, label) ->
+                                            val selectedOption = isDark == darkOption
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 44.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(
+                                                        if (selectedOption) {
+                                                            MaterialTheme.colorScheme.primaryContainer
+                                                        } else {
+                                                            Color.Transparent
+                                                        }
+                                                    )
+                                                    .semantics { selected = selectedOption }
+                                                    .elasticClickable(
+                                                        weight = PressWeight.LIGHT,
+                                                        shape = RoundedCornerShape(50),
+                                                        role = Role.Tab,
+                                                        onClick = { onSelectDarkTheme(darkOption) }
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontWeight = if (selectedOption) FontWeight.SemiBold else FontWeight.Medium
+                                                    ),
+                                                    color = if (selectedOption) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Monthly rent & payment status (moved off Home Overview while preserving records and history)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val currentRent = data.currentMonthRentStatus
+                            val isPaid = currentRent.status == RentPaymentStatus.PAID
+                            val myRentHistory = data.allRentStatuses
+                                .filter { it.memberId == data.signedInMember.id }
+                                .sortedByDescending { it.yearMonth }
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Monthly rent",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (isPaid) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.tertiaryContainer
+                                        },
+                                        contentColor = if (isPaid) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        }
+                                    ) {
+                                        Text(
+                                            text = "${formatYearMonthLabel(currentRent.yearMonth)} · ${if (isPaid) "Paid" else "Unpaid"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Your rent",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = PaiseMath.formatPaiseToRupees(data.household.monthlyRentPerPersonPaise),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Room total",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = PaiseMath.formatPaiseToRupees(data.household.monthlyRentTotalPaise),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                                if (!isPaid) {
+                                    SpringButton(
+                                        onClick = onMarkMyRentPaid,
+                                        shape = RoundedCornerShape(50),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        FaIcon(icon = FaSolidIcon.CHECK, contentDescription = null, size = 13.dp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Mark my rent paid (${PaiseMath.formatPaiseToRupees(data.household.monthlyRentPerPersonPaise)} · ${formatYearMonthLabel(currentRent.yearMonth)})",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                                if (myRentHistory.isNotEmpty()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                    Text(
+                                        text = "Rent history",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    myRentHistory.take(6).forEach { record ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = formatYearMonthLabel(record.yearMonth),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = "${PaiseMath.formatPaiseToRupees(record.amountPaise)} · ${if (record.status == RentPaymentStatus.PAID) "Paid" else "Unpaid"}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Gestures & shortcuts (Shake-to-Add-Amount)
                         Surface(
                             shape = RoundedCornerShape(20.dp),
@@ -353,7 +558,7 @@ fun AccountScreen(
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                                         )
                                         Text(
-                                            text = "Shake phone gently to jump directly to Amount (₹).",
+                                            text = "Shake while Auto Split is open on screen to launch Add expense. Background shake when closed is not active under Android 16 rules — long-press the app icon for the Add expense launcher shortcut anytime.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

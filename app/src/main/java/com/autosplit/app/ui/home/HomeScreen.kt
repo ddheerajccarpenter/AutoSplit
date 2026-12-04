@@ -1,10 +1,5 @@
 package com.autosplit.app.ui.home
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,27 +19,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -52,7 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import com.autosplit.app.BuildConfig
 import com.autosplit.app.core.currency.PaiseMath
 import com.autosplit.app.core.motion.PressWeight
@@ -62,22 +48,15 @@ import com.autosplit.app.core.time.SpendingPeriod
 import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
 import com.autosplit.app.core.ui.LedgerErrorCard
-import com.autosplit.app.core.ui.SpringButton
 import com.autosplit.app.core.ui.SyncStatusBadge
-import com.autosplit.app.data.reminders.RentReminderPolicy
 import com.autosplit.app.data.repository.SyncBannerState
 import com.autosplit.app.domain.model.ExpenseRecord
-import com.autosplit.app.domain.model.HouseholdDefaults
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
-import com.autosplit.app.domain.model.MonthlyRentStatus
-import com.autosplit.app.domain.model.RentPaymentStatus
 import com.autosplit.app.domain.model.SyncStatus
 import com.autosplit.app.ui.HomeUiData
 import com.autosplit.app.ui.theme.AutoSplitSpacing
-import com.autosplit.app.ui.theme.HeroCharcoalSurface
-import com.autosplit.app.ui.theme.OnHeroCharcoal
-import com.autosplit.app.ui.theme.OnHeroCharcoalMuted
+import com.autosplit.app.ui.theme.LocalAutoSplitExtendedColors
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
@@ -95,64 +74,12 @@ fun HomeScreen(
     onRetry: () -> Unit,
     onDismissSyncBanner: () -> Unit,
     onSignInAgain: () -> Unit = {},
-    onMarkMyRentPaid: () -> Unit = {},
-    onDismissRentPopup: () -> Unit = {},
     onOpenAccount: () -> Unit = {},
     onOpenExpenseDetail: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ -> }
-
     val readyData = (homeState as? LoadState.Ready)?.data
-    val todayInHousehold = remember(readyData?.household?.timezone) {
-        PeriodFilter.todayInHousehold(
-            timezoneId = readyData?.household?.timezone ?: HouseholdDefaults.TIMEZONE
-        )
-    }
-    val showRentPopup = readyData != null && RentReminderPolicy.isEligibleInAppPopup(
-        rentStatus = readyData.currentMonthRentStatus,
-        todayInHousehold = todayInHousehold
-    )
-
-    if (showRentPopup) {
-        val monthLabel = formatYearMonthLabel(readyData!!.currentMonthRentStatus.yearMonth)
-        val rentAmountText = PaiseMath.formatPaiseToRupees(readyData.currentMonthRentStatus.amountPaise)
-        AlertDialog(
-            onDismissRequest = onDismissRentPopup,
-            title = { Text("Monthly rent reminder") },
-            text = {
-                Text(
-                    "Your rent share for $monthLabel is $rentAmountText. Mark it paid once you have sent your rent."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = onMarkMyRentPaid) {
-                    Text("Mark my rent paid")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        onDismissRentPopup()
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            val granted = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.POST_NOTIFICATIONS
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (!granted) {
-                                runCatching { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                            }
-                        }
-                    }
-                ) {
-                    Text("Dismiss")
-                }
-            }
-        )
-    }
+    val listState = rememberLazyListState()
 
     Box(
         modifier = modifier
@@ -161,6 +88,7 @@ fun HomeScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .widthIn(max = AutoSplitSpacing.MaxContentWidth)
                 .fillMaxSize(),
@@ -346,14 +274,6 @@ fun HomeScreen(
                             myShareText = "—"
                         )
                     }
-                    item(key = "loading_rent") {
-                        MonthlyRentCard(
-                            perPersonPaise = HouseholdDefaults.MONTHLY_RENT_PER_PERSON_PAISE,
-                            totalPaise = HouseholdDefaults.MONTHLY_RENT_TOTAL_PAISE,
-                            rentStatus = null,
-                            onMarkMyRentPaid = {}
-                        )
-                    }
                     item(key = "loading_recent") {
                         RecentExpensesHeader()
                         Spacer(modifier = Modifier.height(8.dp))
@@ -381,15 +301,6 @@ fun HomeScreen(
                         OverviewHeroSpendingCard(
                             roomSpendingText = PaiseMath.formatPaiseToRupees(data.overview.roomSpendingPaise),
                             myShareText = PaiseMath.formatPaiseToRupees(data.overview.mySharePaise)
-                        )
-                    }
-
-                    item(key = "rent_card") {
-                        MonthlyRentCard(
-                            perPersonPaise = data.household.monthlyRentPerPersonPaise,
-                            totalPaise = data.household.monthlyRentTotalPaise,
-                            rentStatus = data.currentMonthRentStatus,
-                            onMarkMyRentPaid = onMarkMyRentPaid
                         )
                     }
 
@@ -498,10 +409,16 @@ private fun OverviewHeroSpendingCard(
     roomSpendingText: String,
     myShareText: String
 ) {
+    val extended = LocalAutoSplitExtendedColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        color = HeroCharcoalSurface
+        color = extended.heroSurface,
+        border = if (extended.heroBorder != Color.Transparent) {
+            BorderStroke(1.dp, extended.heroBorder)
+        } else {
+            null
+        }
     ) {
         Row(
             modifier = Modifier
@@ -517,12 +434,12 @@ private fun OverviewHeroSpendingCard(
                 Text(
                     text = "Room spending",
                     style = MaterialTheme.typography.titleSmall,
-                    color = OnHeroCharcoalMuted
+                    color = extended.onHeroSurfaceMuted
                 )
                 Text(
                     text = roomSpendingText,
                     style = MaterialTheme.typography.displayMedium,
-                    color = OnHeroCharcoal
+                    color = extended.onHeroSurface
                 )
             }
             Column(
@@ -532,123 +449,13 @@ private fun OverviewHeroSpendingCard(
                 Text(
                     text = "My share",
                     style = MaterialTheme.typography.titleSmall,
-                    color = OnHeroCharcoalMuted
+                    color = extended.onHeroSurfaceMuted
                 )
                 Text(
                     text = myShareText,
                     style = MaterialTheme.typography.headlineMedium,
-                    color = OnHeroCharcoal
+                    color = extended.onHeroSurface
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MonthlyRentCard(
-    perPersonPaise: Long,
-    totalPaise: Long,
-    rentStatus: MonthlyRentStatus?,
-    onMarkMyRentPaid: () -> Unit
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Monthly rent",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (rentStatus != null) {
-                    val isPaid = rentStatus.status == RentPaymentStatus.PAID
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (isPaid) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        contentColor = if (isPaid) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    ) {
-                        Text(
-                            text = if (isPaid) {
-                                "${formatYearMonthLabel(rentStatus.yearMonth)} · Paid"
-                            } else {
-                                "${formatYearMonthLabel(rentStatus.yearMonth)} · Unpaid"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Your rent",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = PaiseMath.formatPaiseToRupees(perPersonPaise),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Room total",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = PaiseMath.formatPaiseToRupees(totalPaise),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            if (rentStatus != null && rentStatus.status == RentPaymentStatus.UNPAID) {
-                SpringButton(
-                    onClick = onMarkMyRentPaid,
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    FaIcon(icon = FaSolidIcon.CHECK, contentDescription = null, size = 13.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Mark my rent paid (${PaiseMath.formatPaiseToRupees(perPersonPaise)} · ${formatYearMonthLabel(rentStatus.yearMonth)})",
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
             }
         }
     }
@@ -760,7 +567,7 @@ private val shortDateTimeFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.getDefault())
 
 private val monthYearFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault())
+    DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
 
 internal fun formatShortTimestamp(epochMillis: Long): String {
     return Instant.ofEpochMilli(epochMillis)

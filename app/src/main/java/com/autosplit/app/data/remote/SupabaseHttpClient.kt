@@ -167,6 +167,7 @@ class SupabaseRemoteClient(
         }
     }
 
+
     private suspend fun resolveMembershipHousehold(accessToken: String, userId: String): RemoteResult<String> {
         val res = transport.request(
             method = "GET",
@@ -204,6 +205,7 @@ class SupabaseRemoteClient(
         }
     }
 
+
     override suspend fun changePassword(accessToken: String, newPassword: String): RemoteResult<Unit> {
         if (!isConfigured) {
             return RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "Supabase is not configured.")
@@ -220,6 +222,7 @@ class SupabaseRemoteClient(
             RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
         }
     }
+
 
     override suspend fun claimInviteAndResolveHousehold(
         accessToken: String,
@@ -244,15 +247,20 @@ class SupabaseRemoteClient(
         }
     }
 
+
     override suspend fun fetchHouseholdMetadata(
         accessToken: String,
         userId: String,
-        householdId: String
+        householdId: String,
+        includeRentStatuses: Boolean,
+        includeSettlements: Boolean
     ): RemoteResult<HouseholdLedgerSnapshot> = fetchHouseholdInternal(
         accessToken = accessToken,
         userId = userId,
         householdId = householdId,
-        includeAllExpenses = false
+        includeAllExpenses = false,
+        includeRentStatuses = includeRentStatuses,
+        includeSettlements = includeSettlements
     )
 
     override suspend fun fetchHouseholdLedger(
@@ -263,14 +271,18 @@ class SupabaseRemoteClient(
         accessToken = accessToken,
         userId = userId,
         householdId = householdId,
-        includeAllExpenses = true
+        includeAllExpenses = true,
+        includeRentStatuses = true,
+        includeSettlements = true
     )
 
     private suspend fun fetchHouseholdInternal(
         accessToken: String,
         userId: String,
         householdId: String,
-        includeAllExpenses: Boolean
+        includeAllExpenses: Boolean,
+        includeRentStatuses: Boolean,
+        includeSettlements: Boolean
     ): RemoteResult<HouseholdLedgerSnapshot> {
         if (!isConfigured) {
             return RemoteResult.Failure(
@@ -369,7 +381,7 @@ class SupabaseRemoteClient(
             val expenses = if (includeAllExpenses) {
                 val expRes = transport.request(
                     "GET",
-                    "$baseUrl/rest/v1/expenses?household_id=eq.$householdId&select=*,expense_shares(*),expense_edit_history(*)&order=purchase_date.desc,created_at.desc",
+                    "$baseUrl/rest/v1/expenses?household_id=eq.$householdId&deleted_at=is.null&select=*,expense_shares(*),expense_edit_history(*)&order=purchase_date.desc,created_at.desc",
                     baseHeaders(accessToken)
                 )
                 if (expRes.statusCode !in 200..299) return mapFailure(expRes)
@@ -378,21 +390,29 @@ class SupabaseRemoteClient(
                 emptyList()
             }
 
-            val setRes = transport.request(
-                "GET",
-                "$baseUrl/rest/v1/settlements?household_id=eq.$householdId&select=*&order=created_at.desc",
-                baseHeaders(accessToken)
-            )
-            if (setRes.statusCode !in 200..299) return mapFailure(setRes)
-            val repayments = parseSettlements(JSONArray(setRes.body))
+            val repayments = if (includeSettlements) {
+                val setRes = transport.request(
+                    "GET",
+                    "$baseUrl/rest/v1/settlements?household_id=eq.$householdId&select=*&order=created_at.desc",
+                    baseHeaders(accessToken)
+                )
+                if (setRes.statusCode !in 200..299) return mapFailure(setRes)
+                parseSettlements(JSONArray(setRes.body))
+            } else {
+                emptyList()
+            }
 
-            val rentRes = transport.request(
-                "GET",
-                "$baseUrl/rest/v1/monthly_rent_status?household_id=eq.$householdId&select=*",
-                baseHeaders(accessToken)
-            )
-            if (rentRes.statusCode !in 200..299) return mapFailure(rentRes)
-            val allRentStatuses = parseRentStatuses(JSONArray(rentRes.body))
+            val allRentStatuses = if (includeRentStatuses) {
+                val rentRes = transport.request(
+                    "GET",
+                    "$baseUrl/rest/v1/monthly_rent_status?household_id=eq.$householdId&select=*",
+                    baseHeaders(accessToken)
+                )
+                if (rentRes.statusCode !in 200..299) return mapFailure(rentRes)
+                parseRentStatuses(JSONArray(rentRes.body))
+            } else {
+                emptyList()
+            }
             val currentYm = PeriodFilter.currentYearMonth(timezoneId = household.timezone)
             val currentRent = allRentStatuses.firstOrNull {
                 it.memberId == userId && it.yearMonth == currentYm
@@ -419,6 +439,32 @@ class SupabaseRemoteClient(
             RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
         } catch (e: Exception) {
             RemoteResult.Failure(RemoteFailureReason.SERVER_ERROR, e.message ?: "Failed to sync household ledger.")
+        }
+    }
+
+    override suspend fun fetchExpensesForDateRange(
+        accessToken: String,
+        householdId: String,
+        startInclusiveIso: String,
+        endExclusiveIso: String
+    ): RemoteResult<List<ExpenseRecord>> {
+        if (!isConfigured) {
+            return RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "Supabase is not configured.")
+        }
+        return try {
+            val url = "$baseUrl/rest/v1/expenses?household_id=eq.$householdId" +
+                "&deleted_at=is.null" +
+                "&purchase_date=gte.$startInclusiveIso" +
+                "&purchase_date=lt.$endExclusiveIso" +
+                "&select=*,expense_shares(*),expense_edit_history(*)" +
+                "&order=purchase_date.desc,created_at.desc"
+            val res = transport.request("GET", url, baseHeaders(accessToken))
+            if (res.statusCode !in 200..299) return mapFailure(res)
+            RemoteResult.Success(parseExpenses(JSONArray(res.body)))
+        } catch (e: IOException) {
+            RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
+        } catch (e: Exception) {
+            RemoteResult.Failure(RemoteFailureReason.SERVER_ERROR, e.message ?: "Failed to fetch period expenses.")
         }
     }
 
@@ -498,6 +544,7 @@ class SupabaseRemoteClient(
         }
     }
 
+
     override suspend fun editExpenseAtomic(
         accessToken: String,
         expense: ExpenseRecord,
@@ -538,6 +585,7 @@ class SupabaseRemoteClient(
         }
     }
 
+
     override suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord): RemoteResult<Unit> {
         if (!isConfigured) {
             return RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "Supabase is not configured.")
@@ -563,6 +611,7 @@ class SupabaseRemoteClient(
         }
     }
 
+
     override suspend fun confirmSettlementAtomic(
         accessToken: String,
         settlementId: String,
@@ -587,6 +636,32 @@ class SupabaseRemoteClient(
             val status = runCatching { RepaymentConfirmationStatus.valueOf(statusStr) }
                 .getOrDefault(if (received) RepaymentConfirmationStatus.CONFIRMED else RepaymentConfirmationStatus.NOT_RECEIVED)
             RemoteResult.Success(status)
+        } catch (e: IOException) {
+            RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
+        }
+    }
+
+
+    override suspend fun deleteExpenseAtomic(
+        accessToken: String,
+        expenseId: String,
+        expectedVersion: Int?
+    ): RemoteResult<Unit> {
+        if (!isConfigured) {
+            return RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "Supabase is not configured.")
+        }
+        return try {
+            val body = JSONObject()
+                .put("p_expense_id", expenseId)
+                .put("p_expected_version", expectedVersion ?: JSONObject.NULL)
+                .toString()
+            val res = transport.request(
+                "POST",
+                "$baseUrl/rest/v1/rpc/delete_expense_atomic",
+                baseHeaders(accessToken),
+                body
+            )
+            if (res.statusCode in 200..299) RemoteResult.Success(Unit) else mapFailure(res)
         } catch (e: IOException) {
             RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
         }
@@ -618,6 +693,7 @@ class SupabaseRemoteClient(
         }
     }
 
+
     override suspend fun upsertPaymentDetails(
         accessToken: String,
         userId: String,
@@ -646,6 +722,7 @@ class SupabaseRemoteClient(
             RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
         }
     }
+
 
     private fun parseExpenses(arr: JSONArray): List<ExpenseRecord> = buildList {
         for (i in 0 until arr.length()) {
@@ -704,7 +781,8 @@ class SupabaseRemoteClient(
             createdAtMillis = parseIsoMillis(obj.getString("created_at")),
             syncStatus = SyncStatus.SYNCED,
             editHistory = history,
-            syncSeq = obj.optLong("sync_seq", 0L)
+            syncSeq = obj.optLong("sync_seq", 0L),
+            deletedAtIso = obj.optString("deleted_at").takeIf { it.isNotBlank() && it != "null" }
         )
     }
 

@@ -1,5 +1,6 @@
 package com.autosplit.app.ui.addexpense
 
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -27,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -61,7 +63,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.autosplit.app.core.currency.PaiseMath
 import com.autosplit.app.core.motion.PressWeight
@@ -76,6 +77,7 @@ import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
 import com.autosplit.app.ui.theme.AutoSplitSpacing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -113,7 +115,13 @@ fun AddExpenseScreen(
         newPurchaseDateIso: String,
         orderedParticipantIds: List<String>
     ) -> Result<Unit> = { _, _, _, _, _, _, _, _ -> Result.success(Unit) },
+    onDeleteExpense: suspend (
+        householdId: String,
+        signedInMemberId: String,
+        expenseId: String
+    ) -> Result<Unit> = { _, _, _ -> Result.success(Unit) },
     onSaved: () -> Unit,
+    onDeleted: () -> Unit = onSaved,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -155,6 +163,8 @@ fun AddExpenseScreen(
     var payerExpanded by rememberSaveable { mutableStateOf(false) }
     var participantsExpanded by rememberSaveable { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
 
@@ -170,7 +180,7 @@ fun AddExpenseScreen(
                 selectedPayerId = existingExpense.payerId
                 selectedParticipantIds = existingExpense.participantShares.keys.toList()
                 purchaseDateIso = existingExpense.purchaseDateIso
-            } else if (existingExpense == null) {
+            } else if (existingExpense == null && editingExpenseId == null) {
                 if (selectedPayerId == null) {
                     selectedPayerId = snapshot.signedInMember.id
                 }
@@ -194,6 +204,64 @@ fun AddExpenseScreen(
         orderedMembers.map { it.id }.filter { it in selectedSet }
     }
 
+    val defaultParticipantIds = remember(orderedMembers) { orderedMembers.map { it.id } }
+    val defaultDateIso = remember(snapshot?.household?.timezone) {
+        PeriodFilter.todayInHousehold(
+            timezoneId = snapshot?.household?.timezone ?: com.autosplit.app.domain.model.HouseholdDefaults.TIMEZONE
+        ).toString()
+    }
+    val initialEditAmountText = remember(existingExpense?.id, existingExpense?.amountPaise) {
+        existingExpense?.let {
+            BigDecimal(it.amountPaise).movePointLeft(2).stripTrailingZeros().toPlainString()
+        }
+    }
+    val initialEditParticipantIds = remember(existingExpense?.id, orderedMembers) {
+        existingExpense?.let { exp ->
+            orderedMembers.map { it.id }.filter { exp.participantShares.containsKey(it) }
+        }
+    }
+
+    val effectivePayerId = selectedPayerId ?: snapshot?.signedInMember?.id
+    val effectiveDateIso = purchaseDateIso ?: defaultDateIso
+
+    val hasUnsavedChanges = when {
+        snapshot == null -> false
+        editingExpenseId != null && existingExpense != null && initializedFromEdit -> {
+            description != existingExpense.description ||
+                amountInput != (initialEditAmountText ?: "") ||
+                effectivePayerId != existingExpense.payerId ||
+                activeParticipantIds != initialEditParticipantIds.orEmpty() ||
+                effectiveDateIso != existingExpense.purchaseDateIso
+        }
+        editingExpenseId == null -> {
+            description.isNotBlank() ||
+                amountInput.isNotBlank() ||
+                (selectedPayerId != null && selectedPayerId != snapshot.signedInMember.id) ||
+                (selectedParticipantIds != null && activeParticipantIds != defaultParticipantIds) ||
+                (purchaseDateIso != null && purchaseDateIso != defaultDateIso)
+        }
+        else -> false
+    }
+
+    fun requestBackNavigation() {
+        if (isSaving) return
+        if (hasUnsavedChanges) {
+            showDiscardDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    // Defer to NavHost's native predictive-back preview when clean; intercept cleanly when dirty.
+    PredictiveBackHandler(enabled = hasUnsavedChanges && !isSaving) { progress ->
+        try {
+            progress.collect { }
+            showDiscardDialog = true
+        } catch (_: CancellationException) {
+            // Canceled halfway: leave editor and draft intact
+        }
+    }
+
     val parsedPaise = remember(amountInput) { PaiseMath.parseRupeesToPaise(amountInput) }
     val amountHasInvalidFormat = amountInput.isNotBlank() && parsedPaise == null
 
@@ -205,8 +273,6 @@ fun AddExpenseScreen(
         }
     }
 
-    val effectivePayerId = selectedPayerId ?: snapshot?.signedInMember?.id
-    val effectiveDateIso = purchaseDateIso ?: PeriodFilter.todayInHousehold().toString()
     val isFormValid = snapshot != null &&
         description.isNotBlank() &&
         parsedPaise != null &&
@@ -253,6 +319,86 @@ fun AddExpenseScreen(
                 isSaving = false
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("Discard changes?") },
+            text = {
+                Text(
+                    if (existingExpense != null) "Your unsaved edits will be lost."
+                    else "Your unsaved expense draft will be cleared."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onBack()
+                    }
+                ) {
+                    Text("Discard", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("Keep editing")
+                }
+            }
+        )
+    }
+
+    if (showDeleteConfirm && snapshot != null && existingExpense != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isSaving) showDeleteConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("Delete purchase?") },
+            text = {
+                Text(
+                    "Delete \"${existingExpense.description}\" (${PaiseMath.formatPaiseToRupees(existingExpense.amountPaise)} on ${existingExpense.purchaseDateIso})? Totals and balances will update automatically."
+                )
+            },
+            confirmButton = {
+                SpringButton(
+                    onClick = {
+                        scope.launch(Dispatchers.Main.immediate) {
+                            isSaving = true
+                            saveError = null
+                            onDeleteExpense(
+                                snapshot.household.id,
+                                snapshot.signedInMember.id,
+                                existingExpense.id
+                            ).onSuccess {
+                                showDeleteConfirm = false
+                                isSaving = false
+                                onDeleted()
+                            }.onFailure { err ->
+                                showDeleteConfirm = false
+                                isSaving = false
+                                saveError = err.message ?: "Could not delete purchase."
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text(if (isSaving) "Deleting…" else "Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    enabled = !isSaving
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showDatePicker) {
@@ -307,13 +453,32 @@ fun AddExpenseScreen(
                         .padding(horizontal = AutoSplitSpacing.ScreenHorizontal, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    IconButton(onClick = onBack) {
-                        FaIcon(
-                            icon = FaSolidIcon.ARROW_LEFT,
-                            contentDescription = "Back",
-                            size = 18.dp,
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = ::requestBackNavigation, enabled = !isSaving) {
+                            FaIcon(
+                                icon = FaSolidIcon.ARROW_LEFT,
+                                contentDescription = "Back",
+                                size = 18.dp,
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        if (existingExpense != null && snapshot != null && existingExpense.recordedById == snapshot.signedInMember.id) {
+                            IconButton(
+                                onClick = { showDeleteConfirm = true },
+                                enabled = !isSaving
+                            ) {
+                                FaIcon(
+                                    icon = FaSolidIcon.TRASH,
+                                    contentDescription = "Delete purchase",
+                                    size = 16.dp,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = if (existingExpense != null) "Edit expense" else "Add expense",
@@ -446,13 +611,7 @@ fun AddExpenseScreen(
                                     capitalization = KeyboardCapitalization.Sentences,
                                     imeAction = ImeAction.Next
                                 ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(amountFocusRequester)
-                                    .graphicsLayer {
-                                        scaleX = amountPulseAnim.value
-                                        scaleY = amountPulseAnim.value
-                                    }
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
 

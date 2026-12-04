@@ -64,7 +64,8 @@ data class ExpenseEntity(
     val syncStatus: String,
     val syncError: String?,
     val conflictJson: String?,
-    val syncSeq: Long = 0L
+    val syncSeq: Long = 0L,
+    val isDeleted: Boolean = false
 )
 
 @Entity(

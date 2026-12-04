@@ -313,7 +313,7 @@ class AutoSplitRepositoryTest {
     }
 
     @Test
-    fun editExpense_recordsHistoryAndSurfacesConcurrencyConflict() = runTest {
+    fun editExpense_conflictFailsWithoutReplacingTheCommittedRecord() = runTest {
         val repo = buildRepo()
         online = true
         assertTrue(repo.signInWithEmail("a@test", "pw") is RemoteResult.Success)
@@ -335,7 +335,7 @@ class AutoSplitRepositoryTest {
 
         // Trigger remote version conflict on edit
         triggerEditConflict = true
-        repo.editExpense(
+        val result = repo.editExpense(
             householdId = "hh-1",
             signedInMemberId = "user-a",
             expenseId = expId,
@@ -344,14 +344,15 @@ class AutoSplitRepositoryTest {
             newPayerId = "user-a",
             newPurchaseDateIso = "2026-12-04",
             orderedParticipantIds = listOf("user-a", "user-b", "user-c")
-        ).getOrThrow()
+        )
+        assertTrue(result.isFailure)
 
         val afterConflict = (repo.observeLedger("hh-1", "user-a")
-            .first { it is LoadState.Ready && it.data.expenses.first().conflictInfo != null } as LoadState.Ready).data
-        val editedExp = afterConflict.expenses.first()
-        assertEquals(1, editedExp.editHistory.size)
-        assertEquals("Water", editedExp.editHistory.first().previousDescription)
-        assertEquals("Mineral Water", editedExp.conflictInfo?.localDescription)
+            .first { it is LoadState.Ready && it.data.expenses.size == 1 } as LoadState.Ready).data
+        val unchangedExpense = afterConflict.expenses.single()
+        assertEquals("Water", unchangedExpense.description)
+        assertEquals(3_000L, unchangedExpense.amountPaise)
+        assertTrue(unchangedExpense.editHistory.isEmpty())
     }
 
     @Test
@@ -592,7 +593,13 @@ class AutoSplitRepositoryTest {
             override suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String) =
                 fetchHouseholdMetadata(accessToken, userId, householdId)
 
-            override suspend fun fetchHouseholdMetadata(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot> {
+            override suspend fun fetchHouseholdMetadata(
+                accessToken: String,
+                userId: String,
+                householdId: String,
+                includeRentStatuses: Boolean,
+                includeSettlements: Boolean
+            ): RemoteResult<HouseholdLedgerSnapshot> {
                 if (failAllNetwork) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Connection lost")
                 val rent = MonthlyRentStatus(householdId, userId, "2026-12", RentPaymentStatus.UNPAID, 550_000L)
                 return RemoteResult.Success(
@@ -706,7 +713,13 @@ class AutoSplitRepositoryTest {
             override val isConfigured = true
             override suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String) =
                 fetchHouseholdMetadata(accessToken, userId, householdId)
-            override suspend fun fetchHouseholdMetadata(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot> {
+            override suspend fun fetchHouseholdMetadata(
+                accessToken: String,
+                userId: String,
+                householdId: String,
+                includeRentStatuses: Boolean,
+                includeSettlements: Boolean
+            ): RemoteResult<HouseholdLedgerSnapshot> {
                 if (simulateUnauthorized) return RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, "JWT expired")
                 val rent = MonthlyRentStatus(householdId, userId, "2026-12", RentPaymentStatus.UNPAID, 550_000L)
                 return RemoteResult.Success(HouseholdLedgerSnapshot(household, members, members.first(), emptyList(), emptyList(), rent))
@@ -764,5 +777,136 @@ class AutoSplitRepositoryTest {
         repo.discardFailedExpense("user-a", failedItem.id)
         val afterDiscard = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
         assertTrue(afterDiscard.expenses.none { it.clientOperationId == "op-forb-2" })
+    }
+
+    @Test
+    fun expenseDelete_offlineSoftDeletesThenSyncsOnline_and_themePreferencePersistsAcrossSignOut() = runTest {
+        val serverExpenses = mutableListOf<ExpenseRecord>()
+        var forbidRemoteDelete = false
+        val deletedRemoteIds = mutableListOf<String>()
+        val rangeCalls = mutableListOf<Pair<String, String>>()
+        var rentFetchCount = 0
+
+        val fakeAuth = object : AuthRemoteGateway {
+            override val isConfigured = true
+            override suspend fun signInWithEmail(email: String, password: String) =
+                RemoteResult.Success(AuthenticatedAccount("user-a", "hh-1", email, "tok-a", "ref-a"))
+            override suspend fun recoverPassword(email: String) = RemoteResult.Success(Unit)
+            override suspend fun changePassword(accessToken: String, newPassword: String) = RemoteResult.Success(Unit)
+            override suspend fun claimInviteAndResolveHousehold(accessToken: String, userId: String, inviteCode: String) = RemoteResult.Success("hh-1")
+            override suspend fun refreshSession(refreshToken: String) = RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, "Expired")
+        }
+
+        val fakeLedger = object : LedgerRemoteGateway {
+            override val isConfigured = true
+            override suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String) =
+                fetchHouseholdMetadata(accessToken, userId, householdId, true, true)
+            override suspend fun fetchHouseholdMetadata(
+                accessToken: String,
+                userId: String,
+                householdId: String,
+                includeRentStatuses: Boolean,
+                includeSettlements: Boolean
+            ): RemoteResult<HouseholdLedgerSnapshot> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                if (includeRentStatuses) rentFetchCount++
+                val rent = MonthlyRentStatus(householdId, userId, "2026-12", RentPaymentStatus.UNPAID, 550_000L)
+                return RemoteResult.Success(HouseholdLedgerSnapshot(household, members, members.first(), emptyList(), emptyList(), rent))
+            }
+            override suspend fun fetchExpensesForDateRange(
+                accessToken: String,
+                householdId: String,
+                startInclusiveIso: String,
+                endExclusiveIso: String
+            ): RemoteResult<List<ExpenseRecord>> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                rangeCalls.add(startInclusiveIso to endExclusiveIso)
+                val filtered = serverExpenses.filter {
+                    it.deletedAtIso == null && it.purchaseDateIso >= startInclusiveIso && it.purchaseDateIso < endExclusiveIso
+                }
+                return RemoteResult.Success(filtered)
+            }
+            override suspend fun pullHouseholdExpensesSince(accessToken: String, householdId: String, afterSeq: Long, limit: Int): RemoteResult<ExpenseFeedPage> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                val slice = serverExpenses.filter { it.syncSeq > afterSeq }.sortedBy { it.syncSeq }
+                return RemoteResult.Success(ExpenseFeedPage(slice, slice.maxOfOrNull { it.syncSeq } ?: afterSeq, false))
+            }
+            override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<ExpenseRecord> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                val committed = expense.copy(syncStatus = SyncStatus.SYNCED, syncSeq = (serverExpenses.maxOfOrNull { it.syncSeq } ?: 0L) + 1L)
+                serverExpenses.add(committed)
+                return RemoteResult.Success(committed)
+            }
+            override suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int) =
+                if (online) RemoteResult.Success(expectedVersion + 1) else RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+            override suspend fun deleteExpenseAtomic(accessToken: String, expenseId: String, expectedVersion: Int?): RemoteResult<Unit> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                if (forbidRemoteDelete) return RemoteResult.Failure(RemoteFailureReason.FORBIDDEN, "Forbidden: another household")
+                val idx = serverExpenses.indexOfFirst { it.id == expenseId }
+                if (idx >= 0) {
+                    val cur = serverExpenses[idx]
+                    serverExpenses[idx] = cur.copy(deletedAtIso = "2026-12-04T12:00:00Z", syncSeq = (serverExpenses.maxOfOrNull { it.syncSeq } ?: 0L) + 1L)
+                }
+                deletedRemoteIds.add(expenseId)
+                return RemoteResult.Success(Unit)
+            }
+            override suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord) = RemoteResult.Success(Unit)
+            override suspend fun confirmSettlementAtomic(accessToken: String, settlementId: String, received: Boolean) =
+                RemoteResult.Success(RepaymentConfirmationStatus.CONFIRMED)
+            override suspend fun upsertRentStatus(accessToken: String, rentStatus: MonthlyRentStatus) = RemoteResult.Success(Unit)
+            override suspend fun upsertPaymentDetails(accessToken: String, userId: String, householdId: String, upiId: String?, qrStoragePath: String?) =
+                RemoteResult.Success(Unit)
+        }
+
+        val repo = AutoSplitRepository(
+            dao = db.autoSplitDao(),
+            sessionPreferences = prefs,
+            authRemoteGateway = fakeAuth,
+            ledgerRemoteGateway = fakeLedger,
+            cashfreePaymentGateway = UnconfiguredCashfreePaymentGateway(),
+            scheduleBackgroundSync = {}
+        )
+
+        online = true
+        repo.signInWithEmail("a@test", "pw")
+        val rentsOnSignIn = rentFetchCount
+
+        // Home Day refresh skips rent status and queries ONLY today's date range
+        val today = com.autosplit.app.core.time.PeriodFilter.todayInHousehold(timezoneId = household.timezone)
+        val homeRes = repo.refreshHomeForPeriod("hh-1", "user-a", com.autosplit.app.core.time.SpendingPeriod.DAY, 0)
+        assertTrue(homeRes is RemoteResult.Success)
+        assertEquals(rentsOnSignIn, rentFetchCount)
+        assertEquals(1, rangeCalls.size)
+        assertEquals(today.toString() to today.plusDays(1).toString(), rangeCalls.single())
+
+        // Create online expense
+        repo.saveExpense("hh-1", "user-a", "op-del-1", "Dinner", 30_000L, "user-a", today.toString(), listOf("user-a", "user-b", "user-c")).getOrThrow()
+        val expId = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data.expenses.single().id
+
+        // Remote rejection on delete preserves record intact
+        forbidRemoteDelete = true
+        val rejected = repo.deleteExpense("hh-1", "user-a", expId)
+        assertTrue(rejected.isFailure)
+        val stillPresent = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(1, stillPresent.expenses.size)
+
+        // Go offline -> delete soft-deletes immediately for UI, queues DELETE_EXPENSE, then syncs on reconnect
+        forbidRemoteDelete = false
+        online = false
+        repo.deleteExpense("hh-1", "user-a", expId).getOrThrow()
+        val afterOfflineDelete = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertTrue(afterOfflineDelete.expenses.isEmpty())
+        assertEquals(1, db.autoSplitDao().getQueuedOperationsForUser("user-a").size)
+
+        online = true
+        assertTrue(repo.processQueueForUser("user-a"))
+        assertEquals(listOf(expId), deletedRemoteIds)
+        assertEquals(0, db.autoSplitDao().getQueuedOperationsForUser("user-a").size)
+
+        // Device-only theme preference survives sign-out
+        repo.setDarkTheme(true)
+        assertEquals(true, repo.sessionFlow.first().darkThemeOverride)
+        repo.signOut()
+        assertEquals(true, repo.sessionFlow.first().darkThemeOverride)
     }
 }

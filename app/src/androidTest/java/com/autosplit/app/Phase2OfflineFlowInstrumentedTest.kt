@@ -1,17 +1,19 @@
 package com.autosplit.app
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -66,12 +68,11 @@ class Phase2OfflineFlowInstrumentedTest {
     }
 
     @Test
-    fun offlineEndToEnd_homeToAddExpenseReviewSharesAndSaveUpdatesHome() {
+    fun offlineEndToEnd_dayDefault_backRoutes_themeSwitch_and_deleteLifecycle() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as AutoSplitApplication
 
         // Seed signed-in test household offline in test harness when Supabase endpoints are configured
-        // so we test authenticated offline flows end-to-end without bypassing product auth gates.
         if (app.repository.isRemoteConfigured) {
             ActivityScenario.launch(MainActivity::class.java).use {
                 waitForText("Auto Split")
@@ -104,7 +105,7 @@ class Phase2OfflineFlowInstrumentedTest {
                 composeRule.onNodeWithText("Continue to Auto Split").performScrollTo().performClick()
             }
 
-            // 2. Wait for Room ledger to emit Ready state (₹0 totals) and dismiss any rent/sync dialog/banner
+            // 1. Fresh launch selects Day, displays Today + zero totals, and removes Monthly rent card from Home
             waitForText("Overview")
             waitForText("₹0")
             val dismissButtons = composeRule.onAllNodesWithText("Dismiss").fetchSemanticsNodes()
@@ -112,13 +113,16 @@ class Phase2OfflineFlowInstrumentedTest {
                 composeRule.onAllNodesWithText("Dismiss").onFirst().performClick()
                 composeRule.waitForIdle()
             }
-
-            // 3. Verify empty Overview with ₹0 totals and configured ₹5,500 / ₹16,500 rent
+            composeRule.onNodeWithText("Day").assertIsSelected()
             composeRule.onAllNodesWithText("₹0").assertCountEquals(2)
-            composeRule.onNodeWithText("₹5,500").assertExists()
-            composeRule.onNodeWithText("₹16,500").assertExists()
+            composeRule.onNodeWithText("Monthly rent").assertDoesNotExist()
+            composeRule.onNodeWithText("Your rent").assertDoesNotExist()
 
-            // 4. Tap + to open full-screen Add Expense
+            // Switch intentionally to Week before adding an expense -> returning must keep Week selected
+            composeRule.onNodeWithText("Week").performClick()
+            composeRule.onNodeWithText("Week").assertIsSelected()
+
+            // 2. Tap + to open full-screen Add Expense
             composeRule.onNodeWithContentDescription("Add expense").performClick()
             waitForText("Add expense")
             composeRule.onNodeWithText("Save expense").assertIsNotEnabled()
@@ -127,36 +131,46 @@ class Phase2OfflineFlowInstrumentedTest {
             addFields[0].performTextInput("Groceries")
             addFields[1].performTextInput("100")
 
-            // 5. Verify live calculated share preview sums ₹100 with ₹33.34 and two ₹33.33 shares
             composeRule.onNodeWithText("₹33.34").performScrollTo().assertExists()
             composeRule.onAllNodesWithText("₹33.33").assertCountEquals(2)
             composeRule.onNodeWithText("Save expense").assertIsEnabled()
 
-            // 6. Save and verify Home updates immediately with "Waiting to sync"
             composeRule.onNodeWithText("Save expense").performClick()
             waitForText("Overview")
+            composeRule.onNodeWithText("Week").assertIsSelected()
             waitForText("₹100")
-            composeRule.onAllNodesWithText("₹100").onFirst().assertExists()
+
+            // 3. Home -> Purchase details -> Edit -> unsaved guard Keep editing / Discard -> Details -> Home (still Week!)
             composeRule.onAllNodes(hasScrollToNodeAction())
                 .onFirst()
                 .performScrollToNode(hasText("Groceries"))
             composeRule.onAllNodesWithText("Groceries").onFirst().performClick()
-
-            // 7. Opening Groceries opens Activity Detail showing recorder, payer, and shares
-            waitForText("Recorded by You")
+            waitForText("Purchase details")
             composeRule.onAllNodesWithText("₹33.34").onFirst().assertExists()
 
-            // 8. Return from Activity sheet and verify Liquid Glass hold-drag-release + Android Back on nav bar
-            androidx.test.espresso.Espresso.pressBack() // close modal sheet
-            composeRule.waitForIdle()
-            androidx.test.espresso.Espresso.pressBack() // Activity -> Home via Android Back
-            waitForText("Overview")
+            composeRule.onNodeWithText("Edit purchase").performScrollTo().performClick()
+            waitForText("Edit expense")
+            composeRule.onAllNodes(hasSetTextAction())[0].performTextInput(" extra")
+            androidx.test.espresso.Espresso.pressBack()
+            waitForText("Discard changes?")
+            composeRule.onNodeWithText("Keep editing").performClick()
+            composeRule.onNodeWithText("Groceries extra").assertExists()
 
+            androidx.test.espresso.Espresso.pressBack()
+            waitForText("Discard changes?")
+            composeRule.onNodeWithText("Discard").performClick()
+            waitForText("Purchase details")
+            composeRule.onNodeWithText("Groceries").assertExists()
+
+            androidx.test.espresso.Espresso.pressBack()
+            waitForText("Overview")
+            composeRule.onNodeWithText("Week").assertIsSelected()
+
+            // 4. Liquid Glass hold-drag-release across tabs
             val homeCenter = composeRule.onNodeWithText("Home").fetchSemanticsNode().boundsInRoot.center
             val activityCenter = composeRule.onNodeWithText("Activity").fetchSemanticsNode().boundsInRoot.center
             val balancesCenter = composeRule.onNodeWithText("Balances").fetchSemanticsNode().boundsInRoot.center
 
-            // 9. Hold Home, drag slowly over Activity -> Home stays visible until release on Balances
             composeRule.onRoot().performTouchInput {
                 down(homeCenter)
                 advanceEventTime(650L)
@@ -171,7 +185,6 @@ class Phase2OfflineFlowInstrumentedTest {
             }
             waitForText("Owed to you")
 
-            // 10. Drag Balances -> Home, reverse halfway, release on Activity -> Activity opens
             composeRule.onRoot().performTouchInput {
                 down(balancesCenter)
                 advanceEventTime(650L)
@@ -183,9 +196,48 @@ class Phase2OfflineFlowInstrumentedTest {
             }
             waitForText("Chronological record of shared purchases and repayments")
 
-            // 11. Android Back from Activity returns cleanly to Home
+            // 5. Activity -> Filter -> Purchase details -> Edit -> Back returns to Details -> Back preserves filter on Activity
+            composeRule.onNodeWithText("Purchases").performClick()
+            composeRule.onNodeWithText("Purchases").assertIsSelected()
+            composeRule.onAllNodesWithText("Groceries").onFirst().performClick()
+            waitForText("Purchase details")
+            composeRule.onNodeWithText("Edit purchase").performScrollTo().performClick()
+            waitForText("Edit expense")
+            androidx.test.espresso.Espresso.pressBack()
+            waitForText("Purchase details")
+            androidx.test.espresso.Espresso.pressBack()
+            waitForText("Chronological record of shared purchases and repayments")
+            composeRule.onNodeWithText("Purchases").assertIsSelected()
+
+            // 6. Direct Edit from Activity list -> Edit -> Delete purchase skips Details and returns to Activity
+            composeRule.onNodeWithContentDescription("Edit Groceries").performClick()
+            waitForText("Edit expense")
+            composeRule.onNodeWithContentDescription("Delete purchase").performClick()
+            waitForText("Delete purchase?")
+            composeRule.onAllNodesWithText("Delete").onLast().performClick()
+            waitForText("Chronological record of shared purchases and repayments")
+            waitForText("No matching activity")
+
+            // 7. Return to Home and verify ₹0 after deletion, plus Account Dark mode + Monthly rent access
             androidx.test.espresso.Espresso.pressBack()
             waitForText("Overview")
+            composeRule.onAllNodesWithText("₹0").assertCountEquals(2)
+
+            composeRule.onNodeWithContentDescription("Account and payment details").performClick()
+            waitForText("Appearance")
+            composeRule.onNodeWithText("Dark").performScrollTo().performClick()
+            composeRule.onNodeWithText("Dark").assertIsSelected()
+            composeRule.onNodeWithText("Monthly rent").performScrollTo().assertExists()
+            androidx.test.espresso.Espresso.pressBack()
+            waitForText("Overview")
+        }
+
+        // 8. Opening Add Expense launcher shortcut Intent goes straight to Add expense even on fresh launch
+        val shortcutIntent = Intent(instrumentation.targetContext, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_ADD_EXPENSE
+        }
+        ActivityScenario.launch<MainActivity>(shortcutIntent).use {
+            waitForText("Add expense")
         }
     }
 }

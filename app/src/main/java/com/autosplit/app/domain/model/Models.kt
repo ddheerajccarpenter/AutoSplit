@@ -90,7 +90,8 @@ data class ExpenseRecord(
     val editHistory: List<ExpenseEditRecord> = emptyList(),
     val conflictInfo: ExpenseConflictInfo? = null,
     val syncError: String? = null,
-    val syncSeq: Long = 0L
+    val syncSeq: Long = 0L,
+    val deletedAtIso: String? = null
 )
 
 data class ExpenseFeedPage(
@@ -130,6 +131,7 @@ data class MonthlyRentStatus(
 enum class QueuedOperationType {
     CREATE_EXPENSE,
     EDIT_EXPENSE,
+    DELETE_EXPENSE,
     REPORT_SETTLEMENT,
     CONFIRM_SETTLEMENT,
     MARK_RENT_PAID,

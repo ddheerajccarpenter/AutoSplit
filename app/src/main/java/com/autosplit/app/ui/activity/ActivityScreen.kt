@@ -10,17 +10,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -33,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import com.autosplit.app.core.currency.PaiseMath
 import com.autosplit.app.core.motion.PressWeight
 import com.autosplit.app.core.motion.elasticClickable
+import com.autosplit.app.core.time.PeriodFilter
+import com.autosplit.app.core.time.SpendingPeriod
 import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
 import com.autosplit.app.core.ui.LedgerErrorCard
@@ -58,18 +64,30 @@ import com.autosplit.app.ui.home.formatShortTimestamp
 import com.autosplit.app.ui.theme.AutoSplitSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.time.Instant
+
+enum class ActivityTypeFilter(val label: String) {
+    ALL("All"),
+    PURCHASES("Purchases"),
+    REPAYMENTS("Repayments")
+}
+
+enum class ActivityDateFilter(val label: String) {
+    ALL_TIME("All time"),
+    TODAY("Today"),
+    THIS_WEEK("This week"),
+    THIS_MONTH("This month")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActivityScreen(
     activityState: LoadState<ActivityUiData>,
-    initialSelectedExpenseId: String? = null,
     syncBannerState: SyncBannerState = SyncBannerState.Idle,
     onRetry: () -> Unit,
     onDismissSyncBanner: () -> Unit = {},
     onSignInAgain: () -> Unit = {},
-    onRetryFailedExpense: (String) -> Unit = {},
-    onDiscardFailedExpense: (String) -> Unit = {},
+    onOpenExpenseDetail: (String) -> Unit = {},
     onEditExpense: (String) -> Unit = {},
     onConfirmSettlementReceipt: suspend (
         householdId: String,
@@ -80,17 +98,10 @@ fun ActivityScreen(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    var selectedEntry by remember(initialSelectedExpenseId, activityState) {
-        val ready = (activityState as? LoadState.Ready)?.data
-        val preselected = if (initialSelectedExpenseId != null && ready != null) {
-            ready.entries.firstOrNull {
-                it is ActivityEntry.Purchase && it.expense.id == initialSelectedExpenseId
-            }
-        } else {
-            null
-        }
-        mutableStateOf<ActivityEntry?>(preselected)
-    }
+    val listState = rememberLazyListState()
+    var typeFilter by rememberSaveable { mutableStateOf(ActivityTypeFilter.ALL) }
+    var dateFilter by rememberSaveable { mutableStateOf(ActivityDateFilter.ALL_TIME) }
+    var selectedRepayment by remember { mutableStateOf<ActivityEntry.Repayment?>(null) }
     var actionBusy by remember { mutableStateOf(false) }
 
     Box(
@@ -100,6 +111,7 @@ fun ActivityScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .widthIn(max = AutoSplitSpacing.MaxContentWidth)
                 .fillMaxSize(),
@@ -139,6 +151,39 @@ fun ActivityScreen(
                             size = 14.dp,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+
+            item(key = "activity_filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ActivityTypeFilter.entries) { option ->
+                            val selected = option == typeFilter
+                            FilterChip(
+                                selected = selected,
+                                onClick = { typeFilter = option },
+                                label = { Text(option.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ActivityDateFilter.entries) { option ->
+                            val selected = option == dateFilter
+                            FilterChip(
+                                selected = selected,
+                                onClick = { dateFilter = option },
+                                label = { Text(option.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -215,7 +260,41 @@ fun ActivityScreen(
 
                 is LoadState.Ready -> {
                     val data = activityState.data
-                    if (data.entries.isEmpty()) {
+                    val dateRange = when (dateFilter) {
+                        ActivityDateFilter.ALL_TIME -> null
+                        ActivityDateFilter.TODAY -> PeriodFilter.dateRangeFor(
+                            SpendingPeriod.DAY, 0, timezoneId = data.timezoneId
+                        )
+                        ActivityDateFilter.THIS_WEEK -> PeriodFilter.dateRangeFor(
+                            SpendingPeriod.WEEK, 0, timezoneId = data.timezoneId
+                        )
+                        ActivityDateFilter.THIS_MONTH -> PeriodFilter.dateRangeFor(
+                            SpendingPeriod.MONTH, 0, timezoneId = data.timezoneId
+                        )
+                    }
+                    val zone = PeriodFilter.householdZone(data.timezoneId)
+                    val filteredEntries = data.entries.filter { entry ->
+                        val typeMatch = when (typeFilter) {
+                            ActivityTypeFilter.ALL -> true
+                            ActivityTypeFilter.PURCHASES -> entry is ActivityEntry.Purchase
+                            ActivityTypeFilter.REPAYMENTS -> entry is ActivityEntry.Repayment
+                        }
+                        val dateMatch = if (dateRange == null) {
+                            true
+                        } else {
+                            val dateIso = when (entry) {
+                                is ActivityEntry.Purchase -> entry.expense.purchaseDateIso
+                                is ActivityEntry.Repayment -> Instant.ofEpochMilli(entry.repayment.createdAtMillis)
+                                    .atZone(zone)
+                                    .toLocalDate()
+                                    .toString()
+                            }
+                            dateIso in dateRange
+                        }
+                        typeMatch && dateMatch
+                    }
+
+                    if (filteredEntries.isEmpty()) {
                         item(key = "activity_empty") {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -224,7 +303,7 @@ fun ActivityScreen(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
                                 Text(
-                                    text = "No activity yet",
+                                    text = if (data.entries.isEmpty()) "No activity yet" else "No matching activity",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(18.dp)
@@ -233,7 +312,7 @@ fun ActivityScreen(
                         }
                     } else {
                         items(
-                            items = data.entries,
+                            items = filteredEntries,
                             key = { it.id }
                         ) { entry ->
                             when (entry) {
@@ -241,13 +320,14 @@ fun ActivityScreen(
                                     entry = entry,
                                     membersById = data.membersById,
                                     signedInMemberId = data.signedInMemberId,
-                                    onClick = { selectedEntry = entry }
+                                    onClick = { onOpenExpenseDetail(entry.expense.id) },
+                                    onDirectEdit = { onEditExpense(entry.expense.id) }
                                 )
                                 is ActivityEntry.Repayment -> RepaymentActivityCard(
                                     entry = entry,
                                     membersById = data.membersById,
                                     signedInMemberId = data.signedInMemberId,
-                                    onClick = { selectedEntry = entry }
+                                    onClick = { selectedRepayment = entry }
                                 )
                             }
                         }
@@ -257,14 +337,14 @@ fun ActivityScreen(
         }
     }
 
-    val entry = selectedEntry
+    val repaymentEntry = selectedRepayment
     val readyData = (activityState as? LoadState.Ready)?.data
-    if (entry != null && readyData != null) {
+    if (repaymentEntry != null && readyData != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { if (!actionBusy) selectedEntry = null },
+            onDismissRequest = { if (!actionBusy) selectedRepayment = null },
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier
@@ -274,256 +354,75 @@ fun ActivityScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                when (entry) {
-                    is ActivityEntry.Purchase -> {
-                        val exp = entry.expense
-                        val payerName = memberDisplay(readyData.membersById, exp.payerId, readyData.signedInMemberId)
-                        val recorderName = memberDisplay(readyData.membersById, exp.recordedById, readyData.signedInMemberId)
+                val rep = repaymentEntry.repayment
+                val fromName = memberDisplay(readyData.membersById, rep.fromMemberId, readyData.signedInMemberId)
+                val toName = memberDisplay(readyData.membersById, rep.toMemberId, readyData.signedInMemberId)
 
-                        Text(
-                            text = exp.description,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "${PaiseMath.formatPaiseToRupees(exp.amountPaise)} · ${exp.purchaseDateIso} · Paid by $payerName",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Recorded by $recorderName",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                Text(
+                    text = "Repayment · ${PaiseMath.formatPaiseToRupees(rep.amountPaise)}",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    text = "$fromName → $toName · ${formatShortTimestamp(rep.createdAtMillis)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!rep.externalReference.isNullOrBlank()) {
+                    Text(
+                        text = "Reference: ${rep.externalReference}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "Status: ${confirmationStatusLabel(rep.confirmationStatus)}",
+                    style = MaterialTheme.typography.titleSmall
+                )
 
-                        if (exp.syncStatus == SyncStatus.SYNC_FAILED) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Sync failed",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                if (rep.confirmationStatus == RepaymentConfirmationStatus.AWAITING_CONFIRMATION &&
+                    rep.toMemberId == readyData.signedInMemberId
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SpringButton(
+                            onClick = {
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    actionBusy = true
+                                    onConfirmSettlementReceipt(
+                                        readyData.householdId,
+                                        readyData.signedInMemberId,
+                                        rep.id,
+                                        true
                                     )
-                                    Text(
-                                        text = exp.syncError ?: "Unable to upload this entry automatically.",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        SpringButton(
-                                            onClick = {
-                                                onRetryFailedExpense(exp.id)
-                                                selectedEntry = null
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("Retry upload")
-                                        }
-                                        SpringOutlinedButton(
-                                            onClick = {
-                                                onDiscardFailedExpense(exp.id)
-                                                selectedEntry = null
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            FaIcon(icon = FaSolidIcon.TRASH, contentDescription = null, size = 13.dp)
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Discard")
-                                        }
-                                    }
+                                    actionBusy = false
+                                    selectedRepayment = null
                                 }
-                            }
-                        }
-
-                        if (exp.conflictInfo != null) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "Edit conflict detected",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                                    )
-                                    Text(
-                                        text = exp.conflictInfo.message,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                    Text(
-                                        text = "Your pending edit: ${exp.conflictInfo.localDescription} · ${
-                                            PaiseMath.formatPaiseToRupees(exp.conflictInfo.localAmountPaise)
-                                        } (${exp.conflictInfo.localPurchaseDateIso})",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
+                            },
+                            enabled = !actionBusy,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Shares",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                                )
-                                exp.participantShares.forEach { (uid, share) ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = memberDisplay(readyData.membersById, uid, readyData.signedInMemberId),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        Text(
-                                            text = PaiseMath.formatPaiseToRupees(share),
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
-                                    }
-                                }
-                            }
+                            Text("Confirm received")
                         }
-
-                        if (exp.editHistory.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Edit history",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        SpringOutlinedButton(
+                            onClick = {
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    actionBusy = true
+                                    onConfirmSettlementReceipt(
+                                        readyData.householdId,
+                                        readyData.signedInMemberId,
+                                        rep.id,
+                                        false
                                     )
-                                    exp.editHistory.forEachIndexed { idx, h ->
-                                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                        Text(
-                                            text = "v${h.previousVersion}: ${h.previousDescription} · ${
-                                                PaiseMath.formatPaiseToRupees(h.previousAmountPaise)
-                                            } (${h.previousPurchaseDateIso})",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    actionBusy = false
+                                    selectedRepayment = null
                                 }
-                            }
-                        }
-
-                        if (exp.recordedById == readyData.signedInMemberId) {
-                            SpringButton(
-                                onClick = {
-                                    selectedEntry = null
-                                    onEditExpense(exp.id)
-                                },
-                                shape = RoundedCornerShape(50),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                FaIcon(icon = FaSolidIcon.PEN_TO_SQUARE, contentDescription = null, size = 14.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Edit purchase", style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                    }
-
-                    is ActivityEntry.Repayment -> {
-                        val rep = entry.repayment
-                        val fromName = memberDisplay(readyData.membersById, rep.fromMemberId, readyData.signedInMemberId)
-                        val toName = memberDisplay(readyData.membersById, rep.toMemberId, readyData.signedInMemberId)
-
-                        Text(
-                            text = "Repayment · ${PaiseMath.formatPaiseToRupees(rep.amountPaise)}",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "$fromName → $toName · ${formatShortTimestamp(rep.createdAtMillis)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (!rep.externalReference.isNullOrBlank()) {
-                            Text(
-                                text = "Reference: ${rep.externalReference}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Text(
-                            text = "Status: ${confirmationStatusLabel(rep.confirmationStatus)}",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-
-                        if (rep.confirmationStatus == RepaymentConfirmationStatus.AWAITING_CONFIRMATION &&
-                            rep.toMemberId == readyData.signedInMemberId
+                            },
+                            enabled = !actionBusy,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                SpringButton(
-                                    onClick = {
-                                        scope.launch(Dispatchers.Main.immediate) {
-                                            actionBusy = true
-                                            onConfirmSettlementReceipt(
-                                                readyData.householdId,
-                                                readyData.signedInMemberId,
-                                                rep.id,
-                                                true
-                                            )
-                                            actionBusy = false
-                                            selectedEntry = null
-                                        }
-                                    },
-                                    enabled = !actionBusy,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Confirm received")
-                                }
-                                SpringOutlinedButton(
-                                    onClick = {
-                                        scope.launch(Dispatchers.Main.immediate) {
-                                            actionBusy = true
-                                            onConfirmSettlementReceipt(
-                                                readyData.householdId,
-                                                readyData.signedInMemberId,
-                                                rep.id,
-                                                false
-                                            )
-                                            actionBusy = false
-                                            selectedEntry = null
-                                        }
-                                    },
-                                    enabled = !actionBusy,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Not received")
-                                }
-                            }
+                            Text("Not received")
                         }
                     }
                 }
@@ -537,11 +436,13 @@ private fun PurchaseActivityCard(
     entry: ActivityEntry.Purchase,
     membersById: Map<String, Member>,
     signedInMemberId: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDirectEdit: () -> Unit
 ) {
     val expense = entry.expense
     val payerName = memberDisplay(membersById, expense.payerId, signedInMemberId)
     val myShare = expense.participantShares[signedInMemberId] ?: 0L
+    val canEdit = expense.recordedById == signedInMemberId
 
     Surface(
         modifier = Modifier
@@ -572,11 +473,26 @@ private fun PurchaseActivityCard(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 )
-                Text(
-                    text = PaiseMath.formatPaiseToRupees(expense.amountPaise),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = PaiseMath.formatPaiseToRupees(expense.amountPaise),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (canEdit) {
+                        IconButton(
+                            onClick = onDirectEdit,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            FaIcon(
+                                icon = FaSolidIcon.PEN_TO_SQUARE,
+                                contentDescription = "Edit ${expense.description}",
+                                size = 13.dp,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
 
             Text(

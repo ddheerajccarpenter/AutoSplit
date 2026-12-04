@@ -5,7 +5,6 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +21,8 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.autosplit.app.ui.theme.LocalAutoSplitDarkTheme
+import com.autosplit.app.ui.theme.LocalAutoSplitExtendedColors
 
 /**
  * AGSL shader applied strictly to the liquid-glass surface layer (never to foreground labels/icons)
@@ -79,32 +80,22 @@ fun LiquidGlassSurface(
     reducedMotion: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalAutoSplitDarkTheme.current
+    val extendedColors = LocalAutoSplitExtendedColors.current
     val glassBaseColor = when {
-        useTranslucentLensFill && isDark -> Color(0xFF2B332D).copy(alpha = 0.72f)
-        useTranslucentLensFill -> Color.White.copy(alpha = 0.76f)
-        isDark -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f)
+        useTranslucentLensFill -> extendedColors.glassLensBase
+        else -> extendedColors.glassBarBase
     }
     val resolvedTintAlpha = tintAlpha ?: when {
-        useTranslucentLensFill && isDark -> 0.26f
+        useTranslucentLensFill && isDark -> 0.24f
         useTranslucentLensFill -> 0.22f
         isDark -> 0.14f
         else -> 0.14f
     }
     val tintWash = MaterialTheme.colorScheme.primaryContainer.copy(alpha = resolvedTintAlpha)
 
-    val topLeftHighlight = if (isDark) {
-        Color.White.copy(alpha = if (useTranslucentLensFill) 0.46f else 0.28f)
-    } else {
-        Color.White.copy(alpha = if (useTranslucentLensFill) 0.98f else 0.92f)
-    }
-    // Tuned for near-white (#FAF8F4) backgrounds: keep lifted bottom/right lens edges clearly visible
-    val bottomRightEdge = if (isDark) {
-        Color.White.copy(alpha = if (useTranslucentLensFill) 0.16f else 0.08f)
-    } else {
-        Color(0xFFB5C2B7).copy(alpha = if (useTranslucentLensFill) 0.78f else 0.58f)
-    }
+    val topLeftHighlight = extendedColors.glassRimTopLeft
+    val bottomRightEdge = extendedColors.glassBottomEdge
 
     val shiftOffset = highlightFocusX * 220f
     val borderBrush = Brush.linearGradient(

@@ -11,7 +11,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -72,6 +71,7 @@ import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
 import com.autosplit.app.core.ui.LiquidGlassSurface
 import com.autosplit.app.ui.theme.AutoSplitSpacing
+import com.autosplit.app.ui.theme.LocalAutoSplitDarkTheme
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.min
@@ -153,7 +153,7 @@ fun FloatingBottomNavigationBar(
     val density = LocalDensity.current
     val viewConfiguration = LocalViewConfiguration.current
     val scope = rememberCoroutineScope()
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalAutoSplitDarkTheme.current
 
     val latestSelected by rememberUpdatedState(selectedDestination)
     val latestOnSelect by rememberUpdatedState(onSelectDestination)

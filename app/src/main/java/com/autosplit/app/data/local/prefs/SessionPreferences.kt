@@ -19,7 +19,8 @@ data class SessionState(
     val refreshToken: String? = null,
     val userEmail: String? = null,
     val rentRemindersEnabled: Boolean = true,
-    val shakeToAddEnabled: Boolean = true
+    val shakeToAddEnabled: Boolean = true,
+    val darkThemeOverride: Boolean? = null
 ) {
     val isAuthenticated: Boolean
         get() = !householdId.isNullOrBlank() && !signedInMemberId.isNullOrBlank()
@@ -35,6 +36,7 @@ class SessionPreferences(private val context: Context) {
         val USER_EMAIL = stringPreferencesKey("user_email")
         val RENT_REMINDERS_ENABLED = booleanPreferencesKey("rent_reminders_enabled")
         val SHAKE_TO_ADD_ENABLED = booleanPreferencesKey("shake_to_add_enabled")
+        val DARK_THEME = booleanPreferencesKey("dark_theme")
     }
 
     val sessionFlow: Flow<SessionState> = context.sessionDataStore.data.map { prefs ->
@@ -45,7 +47,8 @@ class SessionPreferences(private val context: Context) {
             refreshToken = prefs[Keys.REFRESH_TOKEN],
             userEmail = prefs[Keys.USER_EMAIL],
             rentRemindersEnabled = prefs[Keys.RENT_REMINDERS_ENABLED] ?: true,
-            shakeToAddEnabled = prefs[Keys.SHAKE_TO_ADD_ENABLED] ?: true
+            shakeToAddEnabled = prefs[Keys.SHAKE_TO_ADD_ENABLED] ?: true,
+            darkThemeOverride = prefs[Keys.DARK_THEME]
         )
     }
 
@@ -74,6 +77,20 @@ class SessionPreferences(private val context: Context) {
     suspend fun setShakeToAddEnabled(enabled: Boolean) {
         context.sessionDataStore.edit { prefs ->
             prefs[Keys.SHAKE_TO_ADD_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDarkTheme(isDark: Boolean) {
+        context.sessionDataStore.edit { prefs ->
+            prefs[Keys.DARK_THEME] = isDark
+        }
+    }
+
+    suspend fun initializeThemeIfUnset(systemIsDark: Boolean) {
+        context.sessionDataStore.edit { prefs ->
+            if (!prefs.contains(Keys.DARK_THEME)) {
+                prefs[Keys.DARK_THEME] = systemIsDark
+            }
         }
     }
 

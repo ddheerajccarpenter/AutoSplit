@@ -6,11 +6,13 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -35,6 +37,7 @@ import com.autosplit.app.navigation.FloatingAddExpenseButton
 import com.autosplit.app.navigation.FloatingBottomNavigationBar
 import com.autosplit.app.navigation.TopLevelDestination
 import com.autosplit.app.ui.activity.ActivityScreen
+import com.autosplit.app.ui.activity.PurchaseDetailScreen
 import com.autosplit.app.ui.addexpense.AddExpenseScreen
 import com.autosplit.app.ui.balances.BalancesScreen
 import com.autosplit.app.ui.home.HomeScreen
@@ -61,13 +64,13 @@ class AutoSplitScreensTest {
     private val unpaidRent = MonthlyRentStatus("h1", "m1", "2026-12", RentPaymentStatus.UNPAID, 550_000L, popupDismissed = true)
 
     @Test
-    fun homeScreen_emptyLoadedStateShowsWireframeOverviewRentZeroTotalsAndEmptyMessage() {
+    fun homeScreen_emptyLoadedStateShowsDayZeroTotalsWithoutRentCard() {
         val ready = LoadState.Ready(
             HomeUiData(
                 household = testHousehold,
                 signedInMember = testMembers.first(),
                 membersById = testMembers.associateBy { it.id },
-                overview = PeriodOverview(0L, 0L, emptyList(), "December 2026"),
+                overview = PeriodOverview(0L, 0L, emptyList(), "Today · 4 Dec 2026"),
                 currentMonthRentStatus = unpaidRent,
                 pendingOperationsCount = 0
             )
@@ -77,7 +80,7 @@ class AutoSplitScreensTest {
             AutoSplitTheme {
                 HomeScreen(
                     homeState = ready,
-                    selectedPeriod = SpendingPeriod.MONTH,
+                    selectedPeriod = SpendingPeriod.DAY,
                     periodOffset = 0,
                     syncBannerState = SyncBannerState.Idle,
                     onSelectPeriod = {},
@@ -89,13 +92,13 @@ class AutoSplitScreensTest {
         }
 
         composeRule.onNodeWithText("Overview").assertExists()
+        composeRule.onNodeWithText("Day").assertIsSelected()
+        composeRule.onNodeWithText("Today · 4 Dec 2026").assertExists()
         composeRule.onNodeWithText("Room spending").assertExists()
         composeRule.onNodeWithText("My share").assertExists()
         composeRule.onAllNodesWithText("₹0").assertCountEquals(2)
-        composeRule.onNodeWithText("Your rent").assertExists()
-        composeRule.onNodeWithText("₹5,500").assertExists()
-        composeRule.onNodeWithText("Room total").assertExists()
-        composeRule.onNodeWithText("₹16,500").assertExists()
+        composeRule.onNodeWithText("Monthly rent").assertDoesNotExist()
+        composeRule.onNodeWithText("Your rent").assertDoesNotExist()
         composeRule.onNode(hasScrollToNodeAction())
             .performScrollToNode(hasText("No expenses yet"))
         composeRule.onNodeWithText("No expenses yet").assertExists()
@@ -303,8 +306,9 @@ class AutoSplitScreensTest {
     }
 
     @Test
-    fun activityScreen_displaysExpenseDetailWithRecorderPayerFormerMemberAndRetryDiscard() {
+    fun purchaseDetailScreen_displaysExpenseDetailWithRecorderFormerMemberRetryAndDeleteConfirmation() {
         var retriedId: String? = null
+        var deletedId: String? = null
         val failedExpense = ExpenseRecord(
             id = "e-failed",
             clientOperationId = "op-failed",
@@ -319,33 +323,50 @@ class AutoSplitScreensTest {
             syncStatus = SyncStatus.SYNC_FAILED,
             syncError = "Forbidden: membership revoked"
         )
-        val ready = LoadState.Ready(
-            ActivityUiData(
-                householdId = "h1",
-                signedInMemberId = "m1",
-                membersById = testMembers.take(2).associateBy { it.id },
-                entries = listOf(ActivityEntry.Purchase(failedExpense))
-            )
+        val snap = HouseholdLedgerSnapshot(
+            household = testHousehold,
+            members = testMembers.take(2),
+            signedInMember = testMembers.first(),
+            expenses = listOf(failedExpense),
+            repayments = emptyList(),
+            currentMonthRentStatus = unpaidRent
         )
 
         composeRule.setContent {
             AutoSplitTheme {
-                ActivityScreen(
-                    activityState = ready,
-                    initialSelectedExpenseId = "e-failed",
-                    syncBannerState = SyncBannerState.Error("Offline"),
-                    onRetry = {},
+                PurchaseDetailScreen(
+                    ledgerState = LoadState.Ready(snap),
+                    expenseId = "e-failed",
+                    onBack = {},
+                    onRetryLoad = {},
+                    onEditExpense = {},
+                    onDeleteExpense = { _, _, expId ->
+                        deletedId = expId
+                        Result.success(Unit)
+                    },
+                    onDeleted = {},
                     onRetryFailedExpense = { retriedId = it }
                 )
             }
         }
 
-        composeRule.onNodeWithText("Offline").assertExists()
+        composeRule.onNodeWithText("Purchase details").assertExists()
         composeRule.onNodeWithText("Recorded by You").assertExists()
         composeRule.onNodeWithText("Former member (m-fo)").assertExists()
         composeRule.onNodeWithText("Forbidden: membership revoked").assertExists()
         composeRule.onNodeWithText("Retry upload").performClick()
         assertTrue(retriedId == "e-failed")
+
+        // Delete opens confirmation with identifying details; Cancel preserves; Delete confirms
+        composeRule.onNodeWithText("Delete").performScrollTo().performClick()
+        composeRule.onNodeWithText("Delete purchase?").assertExists()
+        composeRule.onNodeWithText("Cancel").performClick()
+        assertTrue(deletedId == null)
+
+        composeRule.onNodeWithText("Delete").performScrollTo().performClick()
+        composeRule.onAllNodesWithText("Delete").onLast().performClick()
+        composeRule.waitForIdle()
+        assertTrue(deletedId == "e-failed")
     }
 
     @Test
@@ -386,8 +407,10 @@ class AutoSplitScreensTest {
     }
 
     @Test
-    fun accountScreen_rendersShakeToAddAmountToggleAndHandlesToggleChange() {
+    fun accountScreen_rendersThemeSwitchRentManagementAndShakeToggle() {
         var latestShakeSetting: Boolean? = null
+        var latestDarkSetting: Boolean? = null
+        var markedRentPaid = false
         val snap = HouseholdLedgerSnapshot(
             household = testHousehold,
             members = testMembers,
@@ -395,6 +418,7 @@ class AutoSplitScreensTest {
             expenses = emptyList(),
             repayments = emptyList(),
             currentMonthRentStatus = unpaidRent,
+            allRentStatuses = listOf(unpaidRent),
             pendingOperationsCount = 0
         )
 
@@ -406,7 +430,8 @@ class AutoSplitScreensTest {
                         householdId = "h1",
                         signedInMemberId = "m1",
                         rentRemindersEnabled = true,
-                        shakeToAddEnabled = true
+                        shakeToAddEnabled = true,
+                        darkThemeOverride = false
                     ),
                     updateCheckState = UpdateCheckUiState.Idle,
                     onBack = {},
@@ -414,6 +439,8 @@ class AutoSplitScreensTest {
                     onSavePaymentDetails = { _, _, _, _ -> Result.success(Unit) },
                     onToggleRentReminders = {},
                     onToggleShakeToAdd = { latestShakeSetting = it },
+                    onSelectDarkTheme = { latestDarkSetting = it },
+                    onMarkMyRentPaid = { markedRentPaid = true },
                     onChangePassword = { com.autosplit.app.data.remote.RemoteResult.Success(Unit) },
                     onCheckForUpdate = {},
                     onDownloadAndInstallUpdate = { _, _ -> },
@@ -421,6 +448,14 @@ class AutoSplitScreensTest {
                 )
             }
         }
+
+        composeRule.onNodeWithText("Appearance").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Dark").performScrollTo().performClick()
+        assertTrue(latestDarkSetting == true)
+
+        composeRule.onNodeWithText("Monthly rent").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Mark my rent paid", substring = true).performScrollTo().performClick()
+        assertTrue(markedRentPaid)
 
         composeRule.onNodeWithText("Shake to add amount").performScrollTo().assertExists()
         val switches = composeRule.onAllNodes(

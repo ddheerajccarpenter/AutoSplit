@@ -17,7 +17,7 @@ interface AutoSplitDao {
     fun observeMembers(ownerUserId: String, householdId: String): Flow<List<MemberEntity>>
 
     @Transaction
-    @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY purchaseDateIso DESC, createdAtMillis DESC, id ASC")
+    @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId AND isDeleted = 0 ORDER BY purchaseDateIso DESC, createdAtMillis DESC, id ASC")
     fun observeExpensesWithShares(ownerUserId: String, householdId: String): Flow<List<ExpenseWithShares>>
 
     @Query("SELECT * FROM repayments_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY createdAtMillis DESC")
@@ -45,8 +45,12 @@ interface AutoSplitDao {
     suspend fun upsertSyncCursor(cursor: SyncCursorEntity)
 
     @Transaction
-    @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND id = :expenseId LIMIT 1")
+    @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND id = :expenseId AND isDeleted = 0 LIMIT 1")
     suspend fun getExpenseWithSharesById(ownerUserId: String, expenseId: String): ExpenseWithShares?
+
+    @Transaction
+    @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND id = :expenseId LIMIT 1")
+    suspend fun getExpenseAnyStateWithSharesById(ownerUserId: String, expenseId: String): ExpenseWithShares?
 
     @Query("SELECT * FROM repayments_v2 WHERE ownerUserId = :ownerUserId AND id = :repaymentId LIMIT 1")
     suspend fun getRepaymentById(ownerUserId: String, repaymentId: String): RepaymentEntity?
@@ -96,8 +100,20 @@ interface AutoSplitDao {
     @Query("DELETE FROM queued_operations_v2 WHERE operationId = :operationId")
     suspend fun deleteQueuedOperation(operationId: String)
 
+    @Query("DELETE FROM queued_operations_v2 WHERE originatingUserId = :originatingUserId AND targetRecordId = :targetRecordId")
+    suspend fun deleteQueuedOperationsForTarget(originatingUserId: String, targetRecordId: String)
+
+    @Query("DELETE FROM expense_edit_history_v2 WHERE id = :historyId")
+    suspend fun deleteEditHistoryById(historyId: String)
+
     @Query("DELETE FROM expenses_v2 WHERE cacheKey = :cacheKey")
     suspend fun deleteExpenseByCacheKey(cacheKey: String)
+
+    @Query("UPDATE expenses_v2 SET isDeleted = 1, syncStatus = :syncStatus, syncError = NULL WHERE cacheKey = :cacheKey")
+    suspend fun markExpenseSoftDeleted(cacheKey: String, syncStatus: String = "WAITING_TO_SYNC")
+
+    @Query("UPDATE expenses_v2 SET isDeleted = 0, syncStatus = :syncStatus, syncError = NULL WHERE cacheKey = :cacheKey")
+    suspend fun restoreSoftDeletedExpense(cacheKey: String, syncStatus: String)
 
     @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND clientOperationId = :clientOperationId LIMIT 1")
     suspend fun getExpenseByOperationId(ownerUserId: String, clientOperationId: String): ExpenseEntity?
@@ -124,8 +140,20 @@ interface AutoSplitDao {
     @Query("DELETE FROM members_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId")
     suspend fun deleteMembersForOwner(ownerUserId: String, householdId: String)
 
-    @Query("DELETE FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId AND syncStatus = 'SYNCED'")
+    @Query("DELETE FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId AND syncStatus = 'SYNCED' AND isDeleted = 0")
     suspend fun deleteSyncedExpensesForOwner(ownerUserId: String, householdId: String)
+
+    @Query(
+        "DELETE FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId " +
+            "AND syncStatus = 'SYNCED' AND isDeleted = 0 " +
+            "AND purchaseDateIso >= :startInclusiveIso AND purchaseDateIso < :endExclusiveIso"
+    )
+    suspend fun deleteSyncedExpensesInDateRange(
+        ownerUserId: String,
+        householdId: String,
+        startInclusiveIso: String,
+        endExclusiveIso: String
+    )
 
     @Query("DELETE FROM repayments_v2 WHERE ownerUserId = :ownerUserId AND householdId = :householdId AND syncStatus = 'SYNCED'")
     suspend fun deleteSyncedRepaymentsForOwner(ownerUserId: String, householdId: String)
@@ -327,8 +355,17 @@ interface AutoSplitDao {
             .map { it.targetRecordId }
             .toSet()
 
+        val deletedIds = getQueuedOperationsForUser(ownerUserId)
+            .filter { it.operationType == "DELETE_EXPENSE" }
+            .map { it.targetRecordId }
+            .toSet()
+
         expensesPage.forEach { (exp, shares, history) ->
-            if (exp.id !in pendingIds) {
+            if (exp.isDeleted) {
+                if (exp.id !in pendingIds || exp.id in deletedIds) {
+                    deleteExpenseByCacheKey(exp.cacheKey)
+                }
+            } else if (exp.id !in pendingIds) {
                 upsertExpense(exp)
                 deleteSharesForExpense(exp.cacheKey)
                 insertExpenseShares(shares)
@@ -343,6 +380,81 @@ interface AutoSplitDao {
                 lastExpenseSeq = newCursorSeq
             )
         )
+    }
+
+    @Transaction
+    suspend fun softDeleteExpenseWithQueueAtomic(
+        cacheKey: String,
+        queuedOperation: QueuedOperationEntity
+    ) {
+        markExpenseSoftDeleted(cacheKey, "WAITING_TO_SYNC")
+        enqueueOperationIgnore(queuedOperation)
+    }
+
+    @Transaction
+    suspend fun deleteExpenseAndOperationsAtomic(
+        originatingUserId: String,
+        expenseId: String,
+        cacheKey: String
+    ) {
+        deleteQueuedOperationsForTarget(originatingUserId, expenseId)
+        deleteExpenseByCacheKey(cacheKey)
+    }
+
+    @Transaction
+    suspend fun rollbackEditExpenseAtomic(
+        previousExpense: ExpenseEntity,
+        previousShares: List<ExpenseShareEntity>,
+        historyIdToRemove: String,
+        operationIdToRemove: String
+    ) {
+        deleteQueuedOperation(operationIdToRemove)
+        deleteEditHistoryById(historyIdToRemove)
+        upsertExpense(previousExpense)
+        deleteSharesForExpense(previousExpense.cacheKey)
+        insertExpenseShares(previousShares)
+    }
+
+    @Transaction
+    suspend fun rollbackSoftDeleteAtomic(
+        cacheKey: String,
+        previousSyncStatus: String,
+        operationIdToRemove: String
+    ) {
+        deleteQueuedOperation(operationIdToRemove)
+        restoreSoftDeletedExpense(cacheKey, previousSyncStatus)
+    }
+
+    @Transaction
+    suspend fun reconcileHouseholdAndPeriodExpensesAtomic(
+        household: HouseholdEntity,
+        members: List<MemberEntity>,
+        startInclusiveIso: String,
+        endExclusiveIso: String,
+        periodExpenses: List<Triple<ExpenseEntity, List<ExpenseShareEntity>, List<ExpenseEditHistoryEntity>>>
+    ) {
+        upsertHousehold(household)
+        deleteMembersForOwner(household.ownerUserId, household.id)
+        upsertMembers(members)
+
+        val pendingIds = getQueuedOperationsForUser(household.ownerUserId)
+            .map { it.targetRecordId }
+            .toSet()
+
+        deleteSyncedExpensesInDateRange(
+            ownerUserId = household.ownerUserId,
+            householdId = household.id,
+            startInclusiveIso = startInclusiveIso,
+            endExclusiveIso = endExclusiveIso
+        )
+        periodExpenses.forEach { (exp, shares, history) ->
+            if (!exp.isDeleted && exp.id !in pendingIds) {
+                upsertExpense(exp)
+                deleteSharesForExpense(exp.cacheKey)
+                insertExpenseShares(shares)
+                if (history.isNotEmpty()) upsertEditHistory(history)
+            }
+        }
     }
 
     /**

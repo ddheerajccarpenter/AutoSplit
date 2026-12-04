@@ -63,8 +63,8 @@ object PeriodFilter {
             SpendingPeriod.DAY -> {
                 val target = today.plusDays(periodOffset.toLong())
                 val label = when (periodOffset) {
-                    0 -> "Today"
-                    -1 -> "Yesterday"
+                    0 -> "Today · ${target.format(dayFormatter)}"
+                    -1 -> "Yesterday · ${target.format(dayFormatter)}"
                     else -> target.format(dayFormatter)
                 }
                 DatePeriodRange(target, target.plusDays(1), label)

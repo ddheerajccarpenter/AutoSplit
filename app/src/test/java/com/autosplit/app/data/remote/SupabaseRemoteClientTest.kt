@@ -195,4 +195,39 @@ class SupabaseRemoteClientTest {
         assertTrue(valRes is RemoteResult.Failure)
         assertEquals(RemoteFailureReason.VALIDATION_ERROR, (valRes as RemoteResult.Failure).reason)
     }
+
+    @Test
+    fun homeDayFetch_and_deleteExpenseAtomic_useExactDateRangeAndSkipRent() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val mockTransport = object : HttpTransport {
+            override suspend fun request(method: String, url: String, headers: Map<String, String>, body: String?): HttpResponseData {
+                requestedUrls.add("$method $url")
+                return when {
+                    url.contains("/rest/v1/households") -> HttpResponseData(200, """[{"id":"h1","name":"Flat","currency":"INR","timezone":"Asia/Kolkata","member_capacity":3,"monthly_rent_per_person_paise":550000,"monthly_rent_total_paise":1650000}]""")
+                    url.contains("/rest/v1/memberships") -> HttpResponseData(200, """[{"user_id":"u1","sort_order":0}]""")
+                    url.contains("/rest/v1/profiles") -> HttpResponseData(200, """[{"user_id":"u1","display_name":"You","email":"u1@split.com"}]""")
+                    url.contains("/rest/v1/payment_details") -> HttpResponseData(200, """[]""")
+                    url.contains("/rest/v1/expenses") -> HttpResponseData(200, """[]""")
+                    url.contains("/rest/v1/rpc/delete_expense_atomic") -> HttpResponseData(200, """{"id":"e1","deleted_at":"2026-12-04T10:00:00Z"}""")
+                    else -> HttpResponseData(500, "{}")
+                }
+            }
+        }
+        val client = SupabaseRemoteClient("https://project.supabase.co", "anon-key", mockTransport)
+        val metaRes = client.fetchHouseholdMetadata("tok", "u1", "h1", includeRentStatuses = false, includeSettlements = false)
+        assertTrue(metaRes is RemoteResult.Success)
+        assertTrue(requestedUrls.none { it.contains("monthly_rent_status") })
+        assertTrue(requestedUrls.none { it.contains("settlements") })
+
+        val dayRes = client.fetchExpensesForDateRange("tok", "h1", "2026-12-04", "2026-12-05")
+        assertTrue(dayRes is RemoteResult.Success)
+        val expQuery = requestedUrls.last()
+        assertTrue(expQuery.contains("purchase_date=gte.2026-12-04"))
+        assertTrue(expQuery.contains("purchase_date=lt.2026-12-05"))
+        assertTrue(expQuery.contains("deleted_at=is.null"))
+
+        val delRes = client.deleteExpenseAtomic("tok", "e1", expectedVersion = 2)
+        assertTrue(delRes is RemoteResult.Success)
+        assertTrue(requestedUrls.last().contains("rpc/delete_expense_atomic"))
+    }
 }

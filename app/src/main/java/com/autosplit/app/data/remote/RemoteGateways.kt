@@ -46,8 +46,21 @@ interface AuthRemoteGateway {
 interface LedgerRemoteGateway {
     val isConfigured: Boolean
     suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot>
-    suspend fun fetchHouseholdMetadata(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot> =
-        fetchHouseholdLedger(accessToken, userId, householdId)
+    suspend fun fetchHouseholdMetadata(
+        accessToken: String,
+        userId: String,
+        householdId: String,
+        includeRentStatuses: Boolean = true,
+        includeSettlements: Boolean = true
+    ): RemoteResult<HouseholdLedgerSnapshot> = fetchHouseholdLedger(accessToken, userId, householdId)
+
+    suspend fun fetchExpensesForDateRange(
+        accessToken: String,
+        householdId: String,
+        startInclusiveIso: String,
+        endExclusiveIso: String
+    ): RemoteResult<List<ExpenseRecord>> = RemoteResult.Success(emptyList())
+
     suspend fun pullHouseholdExpensesSince(
         accessToken: String,
         householdId: String,
@@ -56,6 +69,8 @@ interface LedgerRemoteGateway {
     ): RemoteResult<ExpenseFeedPage> = RemoteResult.Success(ExpenseFeedPage(emptyList(), afterSeq, false))
     suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<ExpenseRecord>
     suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int): RemoteResult<Int>
+    suspend fun deleteExpenseAtomic(accessToken: String, expenseId: String, expectedVersion: Int?): RemoteResult<Unit> =
+        RemoteResult.Success(Unit)
     suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord): RemoteResult<Unit>
     suspend fun confirmSettlementAtomic(accessToken: String, settlementId: String, received: Boolean): RemoteResult<RepaymentConfirmationStatus>
     suspend fun upsertRentStatus(accessToken: String, rentStatus: MonthlyRentStatus): RemoteResult<Unit>

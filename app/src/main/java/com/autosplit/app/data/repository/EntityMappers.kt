@@ -152,7 +152,8 @@ internal fun ExpenseRecord.toEntities(
         syncStatus = syncStatus.name,
         syncError = syncError,
         conflictJson = conflictInfo?.let(::encodeConflictJson),
-        syncSeq = syncSeq
+        syncSeq = syncSeq,
+        isDeleted = !deletedAtIso.isNullOrBlank()
     )
     val shareEntities = participantShares.map { (memberId, sharePaise) ->
         ExpenseShareEntity(
