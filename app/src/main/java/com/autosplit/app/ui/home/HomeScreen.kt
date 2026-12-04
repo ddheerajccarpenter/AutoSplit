@@ -22,11 +22,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.IconButton
+import com.autosplit.app.core.ui.PressIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.autosplit.app.core.ui.PressTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,7 +134,7 @@ fun HomeScreen(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
+                            PressIconButton(
                                 onClick = onRetry,
                                 modifier = Modifier.size(44.dp)
                             ) {
@@ -144,7 +145,7 @@ fun HomeScreen(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            IconButton(
+                            PressIconButton(
                                 onClick = onOpenAccount,
                                 modifier = Modifier.size(48.dp)
                             ) {
@@ -180,7 +181,7 @@ fun HomeScreen(
                     else -> ""
                 }
                 item(key = "sync_error") {
-                    Surface(
+                    PressCard(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -200,14 +201,14 @@ fun HomeScreen(
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (syncBannerState is SyncBannerState.AuthExpired) {
-                                    TextButton(onClick = onSignInAgain) {
+                                    PressTextButton(onClick = onSignInAgain) {
                                         Text("Sign in")
                                     }
                                 } else {
-                                    TextButton(onClick = onRetry) {
+                                    PressTextButton(onClick = onRetry) {
                                         Text("Retry")
                                     }
-                                    TextButton(onClick = onDismissSyncBanner) {
+                                    PressTextButton(onClick = onDismissSyncBanner) {
                                         Text("Dismiss")
                                     }
                                 }
@@ -230,7 +231,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
+                        PressIconButton(
                             onClick = { onShiftPeriod(-1) },
                             modifier = Modifier.size(40.dp)
                         ) {
@@ -246,7 +247,7 @@ fun HomeScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        IconButton(
+                        PressIconButton(
                             onClick = { onShiftPeriod(1) },
                             enabled = periodOffset < 0,
                             modifier = Modifier.size(40.dp)
@@ -310,7 +311,7 @@ fun HomeScreen(
 
                     if (data.overview.recentExpenses.isEmpty()) {
                         item(key = "empty_expenses") {
-                            Surface(
+                            PressCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -368,6 +369,13 @@ private fun PeriodPillSelector(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 44.dp)
+                        .semantics { selected = isSelected }
+                        .elasticClickable(
+                            weight = PressWeight.LIGHT,
+                            shape = RoundedCornerShape(50),
+                            role = Role.Tab,
+                            onClick = { onSelectPeriod(period) }
+                        )
                         .clip(RoundedCornerShape(50))
                         .background(
                             if (isSelected) {
@@ -375,13 +383,6 @@ private fun PeriodPillSelector(
                             } else {
                                 Color.Transparent
                             }
-                        )
-                        .semantics { selected = isSelected }
-                        .elasticClickable(
-                            weight = PressWeight.LIGHT,
-                            shape = RoundedCornerShape(50),
-                            role = Role.Tab,
-                            onClick = { onSelectPeriod(period) }
                         )
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -410,7 +411,7 @@ private fun OverviewHeroSpendingCard(
     myShareText: String
 ) {
     val extended = LocalAutoSplitExtendedColors.current
-    Surface(
+    PressCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
         color = extended.heroSurface,

@@ -34,15 +34,17 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
+import com.autosplit.app.core.ui.PressIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.autosplit.app.core.ui.PressTextButton
 import androidx.compose.material3.rememberDatePickerState
+import com.autosplit.app.core.motion.elasticDirectionalPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -333,7 +335,7 @@ fun AddExpenseScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                PressTextButton(
                     onClick = {
                         showDiscardDialog = false
                         onBack()
@@ -343,7 +345,7 @@ fun AddExpenseScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDiscardDialog = false }) {
+                PressTextButton(onClick = { showDiscardDialog = false }) {
                     Text("Keep editing")
                 }
             }
@@ -391,7 +393,7 @@ fun AddExpenseScreen(
                 }
             },
             dismissButton = {
-                TextButton(
+                PressTextButton(
                     onClick = { showDeleteConfirm = false },
                     enabled = !isSaving
                 ) {
@@ -409,7 +411,7 @@ fun AddExpenseScreen(
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
-                TextButton(
+                PressTextButton(
                     onClick = {
                         pickerState.selectedDateMillis?.let { millis ->
                             purchaseDateIso = Instant.ofEpochMilli(millis)
@@ -424,7 +426,7 @@ fun AddExpenseScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
+                PressTextButton(onClick = { showDatePicker = false }) {
                     Text("Cancel")
                 }
             }
@@ -458,7 +460,7 @@ fun AddExpenseScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = ::requestBackNavigation, enabled = !isSaving) {
+                        PressIconButton(onClick = ::requestBackNavigation, enabled = !isSaving) {
                             FaIcon(
                                 icon = FaSolidIcon.ARROW_LEFT,
                                 contentDescription = "Back",
@@ -467,7 +469,7 @@ fun AddExpenseScreen(
                             )
                         }
                         if (existingExpense != null && snapshot != null && existingExpense.recordedById == snapshot.signedInMember.id) {
-                            IconButton(
+                            PressIconButton(
                                 onClick = { showDeleteConfirm = true },
                                 enabled = !isSaving
                             ) {
@@ -611,7 +613,7 @@ fun AddExpenseScreen(
                                     capitalization = KeyboardCapitalization.Sentences,
                                     imeAction = ImeAction.Next
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
                             )
                         }
 
@@ -651,7 +653,7 @@ fun AddExpenseScreen(
                                     keyboardType = KeyboardType.Decimal,
                                     imeAction = ImeAction.Done
                                 ),
-                                modifier = Modifier
+                                modifier = Modifier.elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(16.dp))
                                     .fillMaxWidth()
                                     .focusRequester(amountFocusRequester)
                                     .graphicsLayer {
@@ -662,7 +664,7 @@ fun AddExpenseScreen(
                         }
 
                         // Paid by selector card
-                        Surface(
+                        PressCard(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -740,7 +742,7 @@ fun AddExpenseScreen(
                         }
 
                         // Split between selector card
-                        Surface(
+                        PressCard(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -963,7 +965,7 @@ private fun SharePreviewCard(
     signedInMemberId: String,
     calculatedShares: Map<String, Long>
 ) {
-    Surface(
+    PressCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,

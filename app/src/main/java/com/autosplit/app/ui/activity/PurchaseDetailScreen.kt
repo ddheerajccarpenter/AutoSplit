@@ -20,12 +20,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
+import com.autosplit.app.core.ui.PressIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.autosplit.app.core.ui.PressTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -121,7 +122,7 @@ fun PurchaseDetailScreen(
                 }
             },
             dismissButton = {
-                TextButton(
+                PressTextButton(
                     onClick = { showDeleteConfirm = false },
                     enabled = !isDeleting
                 ) {
@@ -143,7 +144,7 @@ fun PurchaseDetailScreen(
                         .padding(horizontal = AutoSplitSpacing.ScreenHorizontal, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    IconButton(onClick = onBack, enabled = !isDeleting) {
+                    PressIconButton(onClick = onBack, enabled = !isDeleting) {
                         FaIcon(
                             icon = FaSolidIcon.ARROW_LEFT,
                             contentDescription = "Back",
@@ -227,7 +228,7 @@ fun PurchaseDetailScreen(
                                 )
                             }
 
-                            Surface(
+                            PressCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -267,7 +268,7 @@ fun PurchaseDetailScreen(
                             }
 
                             if (expense.syncStatus == SyncStatus.SYNC_FAILED) {
-                                Surface(
+                                PressCard(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -310,7 +311,7 @@ fun PurchaseDetailScreen(
                             }
 
                             if (expense.conflictInfo != null) {
-                                Surface(
+                                PressCard(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -338,7 +339,7 @@ fun PurchaseDetailScreen(
                                 }
                             }
 
-                            Surface(
+                            PressCard(
                                 shape = RoundedCornerShape(18.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier.fillMaxWidth()
@@ -373,7 +374,7 @@ fun PurchaseDetailScreen(
                             }
 
                             if (expense.editHistory.isNotEmpty()) {
-                                Surface(
+                                PressCard(
                                     shape = RoundedCornerShape(18.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     modifier = Modifier.fillMaxWidth()

@@ -1,7 +1,6 @@
 package com.autosplit.app.core.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,20 +12,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.contentColorFor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 import com.autosplit.app.core.motion.PressWeight
 import com.autosplit.app.core.motion.elasticDirectionalPress
-import com.autosplit.app.core.motion.rememberDirectionalPressController
 import com.autosplit.app.domain.model.SyncStatus
 
 @Composable
@@ -39,14 +41,9 @@ fun SpringButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
     content: @Composable () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressController = rememberDirectionalPressController()
-
     Button(
         onClick = onClick,
         modifier = modifier.elasticDirectionalPress(
-            controller = pressController,
-            interactionSource = interactionSource,
             enabled = enabled,
             weight = PressWeight.MEDIUM,
             shape = shape
@@ -54,7 +51,6 @@ fun SpringButton(
         enabled = enabled,
         shape = shape,
         colors = colors,
-        interactionSource = interactionSource,
         contentPadding = contentPadding,
         content = { content() }
     )
@@ -68,23 +64,65 @@ fun SpringOutlinedButton(
     shape: Shape = MaterialTheme.shapes.medium,
     content: @Composable () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressController = rememberDirectionalPressController()
-
     OutlinedButton(
         onClick = onClick,
         modifier = modifier.elasticDirectionalPress(
-            controller = pressController,
-            interactionSource = interactionSource,
             enabled = enabled,
             weight = PressWeight.LIGHT,
             shape = shape
         ),
         enabled = enabled,
         shape = shape,
-        interactionSource = interactionSource,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         content = { content() }
+    )
+}
+
+@Composable
+fun PressIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.elasticDirectionalPress(enabled, PressWeight.LIGHT, CircleShape),
+        enabled = enabled,
+        content = content
+    )
+}
+
+@Composable
+fun PressTextButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = modifier.elasticDirectionalPress(enabled, PressWeight.LIGHT, ButtonDefaults.textShape),
+        enabled = enabled
+    ) { content() }
+}
+
+@Composable
+fun PressCard(
+    shape: Shape,
+    color: Color,
+    modifier: Modifier = Modifier,
+    contentColor: Color = contentColorFor(color),
+    border: BorderStroke? = null,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = modifier.elasticDirectionalPress(weight = PressWeight.HEAVY, shape = shape),
+        shape = shape,
+        color = color,
+        contentColor = contentColor,
+        border = border,
+        content = content
     )
 }
 
@@ -153,7 +191,7 @@ fun LedgerErrorCard(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    PressCard(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.errorContainer,

@@ -36,8 +36,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.autosplit.app.core.motion.elasticDirectionalPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -323,7 +325,7 @@ fun BalancesScreen(
                 )
 
                 val net = detail.netBalancePaise
-                Surface(
+                PressCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -354,7 +356,7 @@ fun BalancesScreen(
 
                 // Contributing purchases
                 if (detail.contributingPurchases.isNotEmpty()) {
-                    Surface(
+                    PressCard(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -435,7 +437,7 @@ fun BalancesScreen(
                     }
 
                     // Recipient saved UPI ID / QR
-                    Surface(
+                    PressCard(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -500,7 +502,7 @@ fun BalancesScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(14.dp))
                     )
 
                     OutlinedTextField(
@@ -510,7 +512,7 @@ fun BalancesScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(14.dp))
                     )
 
                     if (upiStatusMessage != null) {
@@ -619,7 +621,7 @@ private fun BalanceSummaryCard(
     amountText: String,
     icon: FaSolidIcon
 ) {
-    Surface(
+    PressCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -676,7 +678,7 @@ private fun PendingSettlementCard(
         if (it.id == signedInMemberId) "You" else it.displayName
     } ?: "Roommate"
 
-    Surface(
+    PressCard(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),

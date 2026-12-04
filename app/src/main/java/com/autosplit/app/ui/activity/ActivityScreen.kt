@@ -24,13 +24,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.IconButton
+import com.autosplit.app.core.ui.PressIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.autosplit.app.core.ui.PressTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.autosplit.app.core.motion.elasticDirectionalPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -144,7 +146,7 @@ fun ActivityScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = onRetry) {
+                    PressIconButton(onClick = onRetry) {
                         FaIcon(
                             icon = FaSolidIcon.ROTATE_RIGHT,
                             contentDescription = "Refresh activity",
@@ -161,6 +163,7 @@ fun ActivityScreen(
                         items(ActivityTypeFilter.entries) { option ->
                             val selected = option == typeFilter
                             FilterChip(
+                                modifier = Modifier.elasticDirectionalPress(weight = PressWeight.LIGHT, shape = FilterChipDefaults.shape),
                                 selected = selected,
                                 onClick = { typeFilter = option },
                                 label = { Text(option.label) },
@@ -175,6 +178,7 @@ fun ActivityScreen(
                         items(ActivityDateFilter.entries) { option ->
                             val selected = option == dateFilter
                             FilterChip(
+                                modifier = Modifier.elasticDirectionalPress(weight = PressWeight.LIGHT, shape = FilterChipDefaults.shape),
                                 selected = selected,
                                 onClick = { dateFilter = option },
                                 label = { Text(option.label) },
@@ -195,7 +199,7 @@ fun ActivityScreen(
                     else -> ""
                 }
                 item(key = "activity_sync_banner") {
-                    Surface(
+                    PressCard(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -214,14 +218,14 @@ fun ActivityScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             if (syncBannerState is SyncBannerState.AuthExpired) {
-                                TextButton(onClick = onSignInAgain) {
+                                PressTextButton(onClick = onSignInAgain) {
                                     Text("Sign in")
                                 }
                             } else {
-                                TextButton(onClick = onRetry) {
+                                PressTextButton(onClick = onRetry) {
                                     Text("Retry")
                                 }
-                                TextButton(onClick = onDismissSyncBanner) {
+                                PressTextButton(onClick = onDismissSyncBanner) {
                                     Text("Dismiss")
                                 }
                             }
@@ -233,7 +237,7 @@ fun ActivityScreen(
             when (activityState) {
                 is LoadState.Loading -> {
                     item(key = "activity_loading") {
-                        Surface(
+                        PressCard(
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.medium,
                             color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -296,7 +300,7 @@ fun ActivityScreen(
 
                     if (filteredEntries.isEmpty()) {
                         item(key = "activity_empty") {
-                            Surface(
+                            PressCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -480,7 +484,7 @@ private fun PurchaseActivityCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     if (canEdit) {
-                        IconButton(
+                        PressIconButton(
                             onClick = onDirectEdit,
                             modifier = Modifier.size(36.dp)
                         ) {

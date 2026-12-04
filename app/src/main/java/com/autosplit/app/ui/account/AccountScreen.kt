@@ -28,14 +28,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
+import com.autosplit.app.core.ui.PressIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import com.autosplit.app.core.ui.PressCard
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import com.autosplit.app.core.motion.elasticDirectionalPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -161,7 +163,7 @@ fun AccountScreen(
                         .padding(horizontal = AutoSplitSpacing.ScreenHorizontal, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    IconButton(onClick = onBack) {
+                    PressIconButton(onClick = onBack) {
                         FaIcon(
                             icon = FaSolidIcon.ARROW_LEFT,
                             contentDescription = "Back",
@@ -215,7 +217,7 @@ fun AccountScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         // Profile & Household summary
-                        Surface(
+                        PressCard(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
@@ -269,7 +271,7 @@ fun AccountScreen(
                         }
 
                         // Own payment details (UPI ID & receive QR reference)
-                        Surface(
+                        PressCard(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
@@ -294,7 +296,7 @@ fun AccountScreen(
                                     singleLine = true,
                                     shape = RoundedCornerShape(14.dp),
                                     colors = fieldColors,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(14.dp))
                                 )
                                 OutlinedTextField(
                                     value = qrPathInput,
@@ -303,7 +305,7 @@ fun AccountScreen(
                                     singleLine = true,
                                     shape = RoundedCornerShape(14.dp),
                                     colors = fieldColors,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(14.dp))
                                 )
                                 if (paymentSavedMessage != null) {
                                     Text(
@@ -339,7 +341,7 @@ fun AccountScreen(
 
                         // Appearance (Light / Dark mode)
                         val isDark = LocalAutoSplitDarkTheme.current
-                        Surface(
+                        PressCard(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
@@ -375,6 +377,13 @@ fun AccountScreen(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .heightIn(min = 44.dp)
+                                                    .semantics { selected = selectedOption }
+                                                    .elasticClickable(
+                                                        weight = PressWeight.LIGHT,
+                                                        shape = RoundedCornerShape(50),
+                                                        role = Role.Tab,
+                                                        onClick = { onSelectDarkTheme(darkOption) }
+                                                    )
                                                     .clip(RoundedCornerShape(50))
                                                     .background(
                                                         if (selectedOption) {
@@ -382,13 +391,6 @@ fun AccountScreen(
                                                         } else {
                                                             Color.Transparent
                                                         }
-                                                    )
-                                                    .semantics { selected = selectedOption }
-                                                    .elasticClickable(
-                                                        weight = PressWeight.LIGHT,
-                                                        shape = RoundedCornerShape(50),
-                                                        role = Role.Tab,
-                                                        onClick = { onSelectDarkTheme(darkOption) }
                                                     ),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -411,7 +413,7 @@ fun AccountScreen(
                         }
 
                         // Monthly rent & payment status (moved off Home Overview while preserving records and history)
-                        Surface(
+                        PressCard(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
@@ -529,7 +531,7 @@ fun AccountScreen(
                         }
 
                         // Gestures & shortcuts (Shake-to-Add-Amount)
-                        Surface(
+                        PressCard(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
@@ -566,6 +568,7 @@ fun AccountScreen(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Switch(
+                                    modifier = Modifier.elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(50)),
                                     checked = session?.shakeToAddEnabled ?: true,
                                     onCheckedChange = onToggleShakeToAdd
                                 )
@@ -573,7 +576,7 @@ fun AccountScreen(
                         }
 
                         // Rent reminders preference
-                        Surface(
+                        PressCard(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
@@ -599,6 +602,7 @@ fun AccountScreen(
                                         )
                                     }
                                     Switch(
+                                        modifier = Modifier.elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(50)),
                                         checked = session?.rentRemindersEnabled ?: true,
                                         onCheckedChange = onToggleRentReminders
                                     )
@@ -617,7 +621,7 @@ fun AccountScreen(
                         }
 
                         // Change password
-                        Surface(
+                        PressCard(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
@@ -639,7 +643,7 @@ fun AccountScreen(
                                     colors = fieldColors,
                                     visualTransformation = PasswordVisualTransformation(),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(14.dp))
                                 )
                                 OutlinedTextField(
                                     value = confirmPassword,
@@ -650,7 +654,7 @@ fun AccountScreen(
                                     colors = fieldColors,
                                     visualTransformation = PasswordVisualTransformation(),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().elasticDirectionalPress(weight = PressWeight.TONAL, shape = RoundedCornerShape(14.dp))
                                 )
                                 if (passwordError != null) {
                                     Text(
@@ -702,7 +706,7 @@ fun AccountScreen(
                         }
 
                         // Build & internal update status
-                        Surface(
+                        PressCard(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()

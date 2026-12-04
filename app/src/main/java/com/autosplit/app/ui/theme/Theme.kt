@@ -4,6 +4,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import com.autosplit.app.core.motion.LocalPressOwners
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.autosplit.app.core.motion.rememberReducedMotionEnabled
 
@@ -30,6 +32,7 @@ fun AutoSplitTheme(
 
     CompositionLocalProvider(
         LocalExpressiveMotionEnabled provides !reducedMotion,
+        LocalPressOwners provides remember { mutableSetOf() },
         LocalAutoSplitDarkTheme provides darkTheme,
         LocalAutoSplitExtendedColors provides extendedColors
     ) {

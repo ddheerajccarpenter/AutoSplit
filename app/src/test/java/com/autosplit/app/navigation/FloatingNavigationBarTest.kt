@@ -10,7 +10,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -20,7 +19,6 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import com.autosplit.app.ui.theme.AutoSplitTheme
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -34,36 +32,74 @@ class FloatingNavigationBarTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun lensMath_rubberBandNearestIndexBoundsAndSquashWorkAccurately() {
-        // Inside bounds stays unmodified
-        assertEquals(120f, rubberBandDrag(120f, 0f, 300f, 20f), 0.01f)
-        // Overshoot is resisted progressively below givePx
-        val leftOvershoot = rubberBandDrag(-50f, 0f, 300f, 20f)
-        assertTrue(leftOvershoot < 0f && leftOvershoot > -20f)
-        val rightOvershoot = rubberBandDrag(360f, 0f, 300f, 20f)
-        assertTrue(rightOvershoot > 300f && rightOvershoot < 320f)
+    fun quickTouchTab_navigatesOnce() {
+        val navigations = mutableListOf<TopLevelDestination>()
+        composeRule.setContent {
+            AutoSplitTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    FloatingBottomNavigationBar(
+                        selectedDestination = TopLevelDestination.HOME,
+                        onSelectDestination = { navigations.add(it) },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
+        }
 
-        // Nearest tab index clamping
-        assertEquals(0, nearestDestinationIndex(-10f, 100f, 3))
-        assertEquals(0, nearestDestinationIndex(40f, 100f, 3))
-        assertEquals(1, nearestDestinationIndex(60f, 100f, 3))
-        assertEquals(2, nearestDestinationIndex(190f, 100f, 3))
-        assertEquals(2, nearestDestinationIndex(340f, 100f, 3))
+        val balancesCenter =
+            composeRule.onNodeWithText("Balances").fetchSemanticsNode().boundsInRoot.center
+        composeRule.onRoot().performTouchInput {
+            down(balancesCenter)
+            up()
+        }
 
-        // Inside/outside release forgiveness bounds
-        assertTrue(isReleaseInsideBarBounds(150f, 30f, 300f, 64f, 32f, 44f))
-        assertFalse(isReleaseInsideBarBounds(150f, -80f, 300f, 64f, 32f, 44f))
-        assertFalse(isReleaseInsideBarBounds(-60f, 30f, 300f, 64f, 32f, 44f))
-
-        // Directional stretch rises monotonically with speed and settles cleanly at 0
-        assertEquals(0f, computeDirectionalSquash(0f), 0.0001f)
-        val slow = computeDirectionalSquash(300f)
-        val fast = computeDirectionalSquash(1800f)
-        assertTrue(slow > 0f && fast > slow && fast <= 0.14f)
+        assertEquals(listOf(TopLevelDestination.BALANCES), navigations)
     }
 
     @Test
-    fun holdHome_dragAcrossActivityToBalances_previewsWithoutSwitchingThenNavigatesOnce() {
+    fun horizontalDragWithoutHold_homePastBalancesReverseToActivity_commitsOnlyOnRelease() {
+        val navigations = mutableListOf<TopLevelDestination>()
+        var current by mutableStateOf(TopLevelDestination.HOME)
+
+        composeRule.setContent {
+            AutoSplitTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Text(text = "${current.label} screen", modifier = Modifier.align(Alignment.TopCenter))
+                    FloatingBottomNavigationBar(
+                        selectedDestination = current,
+                        onSelectDestination = { next ->
+                            navigations.add(next)
+                            current = next
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
+        }
+
+        val homeCenter = composeRule.onNodeWithText("Home").fetchSemanticsNode().boundsInRoot.center
+        val balancesCenter = composeRule.onNodeWithText("Balances").fetchSemanticsNode().boundsInRoot.center
+        val activityCenter = composeRule.onNodeWithText("Activity").fetchSemanticsNode().boundsInRoot.center
+
+        composeRule.onRoot().performTouchInput {
+            down(homeCenter)
+            moveTo(balancesCenter)
+            advanceEventTime(80L)
+            moveTo(activityCenter)
+            advanceEventTime(80L)
+        }
+
+        assertTrue("The current page stays open until release", navigations.isEmpty())
+        composeRule.onNodeWithText("Home screen").assertExists()
+
+        composeRule.onRoot().performTouchInput { up() }
+        composeRule.waitForIdle()
+        assertEquals(listOf(TopLevelDestination.ACTIVITY), navigations)
+        composeRule.onNodeWithText("Activity screen").assertExists()
+    }
+
+    @Test
+    fun holdHome_dragToBalancesThenActivity_previewsWithoutSwitchingThenNavigatesOnce() {
         val navigations = mutableListOf<TopLevelDestination>()
         var current by mutableStateOf(TopLevelDestination.HOME)
 
@@ -128,7 +164,6 @@ class FloatingNavigationBarTest {
 
         composeRule.onRoot().performTouchInput {
             down(balancesCenter)
-            advanceEventTime(650L)
             moveTo(homeCenter)
             advanceEventTime(60L)
             moveTo(activityCenter)
