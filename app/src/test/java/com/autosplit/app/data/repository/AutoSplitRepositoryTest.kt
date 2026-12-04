@@ -16,6 +16,7 @@ import com.autosplit.app.data.remote.RemoteResult
 import com.autosplit.app.data.remote.UnconfiguredCashfreePaymentGateway
 import com.autosplit.app.data.update.AppUpdateManager
 import com.autosplit.app.domain.LedgerCalculator
+import com.autosplit.app.domain.model.ExpenseFeedPage
 import com.autosplit.app.domain.model.ExpenseRecord
 import com.autosplit.app.domain.model.HouseholdConfig
 import com.autosplit.app.domain.model.HouseholdDefaults
@@ -131,13 +132,44 @@ class AutoSplitRepositoryTest {
                 )
             }
 
-            override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<Unit> {
+            override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<ExpenseRecord> {
                 if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
-                if (expensesOnServer.none { it.clientOperationId == expense.clientOperationId }) {
-                    expensesOnServer.add(expense.copy(syncStatus = SyncStatus.SYNCED))
-                    pushedExpenseOps.add("$accessToken:${expense.clientOperationId}")
+                val existing = expensesOnServer.firstOrNull { it.clientOperationId == expense.clientOperationId }
+                if (existing != null) {
+                    return if (existing.description == expense.description && existing.amountPaise == expense.amountPaise) {
+                        RemoteResult.Success(existing)
+                    } else {
+                        RemoteResult.Failure(RemoteFailureReason.CONFLICT, "CONFLICT: Operation ID already committed with different details")
+                    }
                 }
-                return RemoteResult.Success(Unit)
+                val committed = expense.copy(
+                    syncStatus = SyncStatus.SYNCED,
+                    syncSeq = (expensesOnServer.maxOfOrNull { it.syncSeq } ?: 0L) + 1L
+                )
+                expensesOnServer.add(committed)
+                pushedExpenseOps.add("$accessToken:${expense.clientOperationId}")
+                return RemoteResult.Success(committed)
+            }
+
+            override suspend fun pullHouseholdExpensesSince(
+                accessToken: String,
+                householdId: String,
+                afterSeq: Long,
+                limit: Int
+            ): RemoteResult<ExpenseFeedPage> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                val filtered = expensesOnServer
+                    .filter { it.householdId == householdId && it.syncSeq > afterSeq }
+                    .sortedBy { it.syncSeq }
+                val slice = filtered.take(limit)
+                val nextCursor = slice.maxOfOrNull { it.syncSeq } ?: afterSeq
+                return RemoteResult.Success(
+                    ExpenseFeedPage(
+                        items = slice,
+                        nextCursor = nextCursor,
+                        hasMore = filtered.size > limit
+                    )
+                )
             }
 
             override suspend fun editExpenseAtomic(
@@ -418,7 +450,7 @@ class AutoSplitRepositoryTest {
                     override val isConfigured = false
                     override suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String) =
                         RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
-                    override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord) =
+                    override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<ExpenseRecord> =
                         RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
                     override suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int) =
                         RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
@@ -521,5 +553,216 @@ class AutoSplitRepositoryTest {
         } finally {
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun phase3_incrementalSyncResumesPages_mergesSingleCopy_andPreservesDataOnFailedRefresh() = runTest {
+        val serverExpenses = (1L..5L).map { seq ->
+            ExpenseRecord(
+                id = "srv-$seq",
+                clientOperationId = "op-srv-$seq",
+                householdId = "hh-1",
+                description = "Item $seq",
+                amountPaise = seq * 100L,
+                payerId = "user-b",
+                recordedById = "user-b",
+                purchaseDateIso = "2026-12-0${seq.coerceAtMost(9)}",
+                participantShares = mapOf("user-a" to seq * 50L, "user-b" to seq * 50L),
+                createdAtMillis = seq * 1000L,
+                syncStatus = SyncStatus.SYNCED,
+                syncSeq = seq
+            )
+        }.toMutableList()
+
+        var failPageTwo = true
+        var failAllNetwork = false
+        val fakeAuth = object : AuthRemoteGateway {
+            override val isConfigured = true
+            override suspend fun signInWithEmail(email: String, password: String) =
+                RemoteResult.Success(AuthenticatedAccount("user-a", "hh-1", email, "tok-a", "ref-a"))
+            override suspend fun recoverPassword(email: String) = RemoteResult.Success(Unit)
+            override suspend fun changePassword(accessToken: String, newPassword: String) = RemoteResult.Success(Unit)
+            override suspend fun claimInviteAndResolveHousehold(accessToken: String, userId: String, inviteCode: String) =
+                RemoteResult.Success("hh-1")
+            override suspend fun refreshSession(refreshToken: String) =
+                RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, "Expired")
+        }
+        val fakeLedger = object : LedgerRemoteGateway {
+            override val isConfigured = true
+            override suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String) =
+                fetchHouseholdMetadata(accessToken, userId, householdId)
+
+            override suspend fun fetchHouseholdMetadata(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot> {
+                if (failAllNetwork) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Connection lost")
+                val rent = MonthlyRentStatus(householdId, userId, "2026-12", RentPaymentStatus.UNPAID, 550_000L)
+                return RemoteResult.Success(
+                    HouseholdLedgerSnapshot(
+                        household = household,
+                        members = members,
+                        signedInMember = members.first(),
+                        expenses = emptyList(),
+                        repayments = emptyList(),
+                        currentMonthRentStatus = rent
+                    )
+                )
+            }
+
+            override suspend fun pullHouseholdExpensesSince(accessToken: String, householdId: String, afterSeq: Long, limit: Int): RemoteResult<ExpenseFeedPage> {
+                if (failAllNetwork) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Connection lost")
+                if (failPageTwo && afterSeq >= 3L) {
+                    return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Dropped between pages")
+                }
+                val next = serverExpenses.filter { it.syncSeq > afterSeq }.sortedBy { it.syncSeq }.take(3)
+                val nextCursor = next.maxOfOrNull { it.syncSeq } ?: afterSeq
+                val hasMore = serverExpenses.any { it.syncSeq > nextCursor }
+                return RemoteResult.Success(ExpenseFeedPage(next, nextCursor, hasMore))
+            }
+
+            override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<ExpenseRecord> {
+                if (failAllNetwork) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                val committed = expense.copy(syncStatus = SyncStatus.SYNCED, syncSeq = 6L)
+                serverExpenses.add(committed)
+                return RemoteResult.Success(committed)
+            }
+
+            override suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int) = RemoteResult.Success(2)
+            override suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord) = RemoteResult.Success(Unit)
+            override suspend fun confirmSettlementAtomic(accessToken: String, settlementId: String, received: Boolean) =
+                RemoteResult.Success(RepaymentConfirmationStatus.CONFIRMED)
+            override suspend fun upsertRentStatus(accessToken: String, rentStatus: MonthlyRentStatus) = RemoteResult.Success(Unit)
+            override suspend fun upsertPaymentDetails(accessToken: String, userId: String, householdId: String, upiId: String?, qrStoragePath: String?) =
+                RemoteResult.Success(Unit)
+        }
+
+        val repo = AutoSplitRepository(
+            dao = db.autoSplitDao(),
+            sessionPreferences = prefs,
+            authRemoteGateway = fakeAuth,
+            ledgerRemoteGateway = fakeLedger,
+            cashfreePaymentGateway = UnconfiguredCashfreePaymentGateway(),
+            scheduleBackgroundSync = {}
+        )
+
+        // Sign in initially (metadata has 0 expenses so cursor stays 0 -> next refresh pulls page 1 then drops on page 2)
+        repo.signInWithEmail("a@test", "pw")
+        val interrupted = repo.refreshLedger("hh-1", "user-a")
+        assertTrue(interrupted is RemoteResult.Failure)
+
+        // Page 1 (3 items) + cursor=3 should be committed atomically!
+        val midState = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(3, midState.expenses.size)
+        assertEquals(3L, db.autoSplitDao().getSyncCursor("user-a:hh-1")?.lastExpenseSeq)
+
+        // Resume download cleanly from cursor=3 -> gets remaining 2 items
+        failPageTwo = false
+        val resumed = repo.refreshLedger("hh-1", "user-a")
+        assertTrue(resumed is RemoteResult.Success)
+        val fullState = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(5, fullState.expenses.size)
+        assertEquals(5L, db.autoSplitDao().getSyncCursor("user-a:hh-1")?.lastExpenseSeq)
+
+        // Save local offline expense and confirm it merges without duplication when reconnecting
+        failAllNetwork = true
+        repo.saveExpense("hh-1", "user-a", "op-local-6", "Bread", 4500L, "user-a", "2026-12-06", listOf("user-a", "user-b", "user-c")).getOrThrow()
+        val offlineState = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(6, offlineState.expenses.size)
+        assertEquals(SyncStatus.WAITING_TO_SYNC, offlineState.expenses.first { it.clientOperationId == "op-local-6" }.syncStatus)
+
+        // Failed refresh preserves all 6 existing entries (never falls back to ₹0 or empty)
+        val failedRefresh = repo.refreshLedger("hh-1", "user-a")
+        assertTrue(failedRefresh is RemoteResult.Failure)
+        val preservedState = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(6, preservedState.expenses.size)
+        assertTrue(repo.syncBannerState.value is SyncBannerState.Error)
+
+        // Reconnect drains queue, commits once, and merges server row cleanly into single Room row
+        failAllNetwork = false
+        val recovered = repo.refreshLedger("hh-1", "user-a")
+        assertTrue(recovered is RemoteResult.Success)
+        val syncedState = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(6, syncedState.expenses.size)
+        val localSynced = syncedState.expenses.single { it.clientOperationId == "op-local-6" }
+        assertEquals(SyncStatus.SYNCED, localSynced.syncStatus)
+        assertEquals(6L, localSynced.syncSeq)
+        assertEquals(SyncBannerState.Idle, repo.syncBannerState.value)
+    }
+
+    @Test
+    fun phase3_expiredSessionAndForbiddenFailuresRetainLocalEntryAndAllowRecovery() = runTest {
+        var simulateUnauthorized = true
+        var simulateForbidden = false
+
+        val fakeAuth = object : AuthRemoteGateway {
+            override val isConfigured = true
+            override suspend fun signInWithEmail(email: String, password: String) =
+                RemoteResult.Success(AuthenticatedAccount("user-a", "hh-1", email, "tok-fresh", "ref-a"))
+            override suspend fun recoverPassword(email: String) = RemoteResult.Success(Unit)
+            override suspend fun changePassword(accessToken: String, newPassword: String) = RemoteResult.Success(Unit)
+            override suspend fun claimInviteAndResolveHousehold(accessToken: String, userId: String, inviteCode: String) = RemoteResult.Success("hh-1")
+            override suspend fun refreshSession(refreshToken: String) =
+                RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, "Refresh expired")
+        }
+        val fakeLedger = object : LedgerRemoteGateway {
+            override val isConfigured = true
+            override suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String) =
+                fetchHouseholdMetadata(accessToken, userId, householdId)
+            override suspend fun fetchHouseholdMetadata(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot> {
+                if (simulateUnauthorized) return RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, "JWT expired")
+                val rent = MonthlyRentStatus(householdId, userId, "2026-12", RentPaymentStatus.UNPAID, 550_000L)
+                return RemoteResult.Success(HouseholdLedgerSnapshot(household, members, members.first(), emptyList(), emptyList(), rent))
+            }
+            override suspend fun pullHouseholdExpensesSince(accessToken: String, householdId: String, afterSeq: Long, limit: Int) =
+                RemoteResult.Success(ExpenseFeedPage(emptyList(), afterSeq, false))
+            override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<ExpenseRecord> {
+                if (simulateUnauthorized) return RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, "JWT expired")
+                if (simulateForbidden) return RemoteResult.Failure(RemoteFailureReason.FORBIDDEN, "Forbidden: membership revoked")
+                return RemoteResult.Success(expense.copy(syncStatus = SyncStatus.SYNCED, syncSeq = 10L))
+            }
+            override suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int) = RemoteResult.Success(2)
+            override suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord) = RemoteResult.Success(Unit)
+            override suspend fun confirmSettlementAtomic(accessToken: String, settlementId: String, received: Boolean) =
+                RemoteResult.Success(RepaymentConfirmationStatus.CONFIRMED)
+            override suspend fun upsertRentStatus(accessToken: String, rentStatus: MonthlyRentStatus) = RemoteResult.Success(Unit)
+            override suspend fun upsertPaymentDetails(accessToken: String, userId: String, householdId: String, upiId: String?, qrStoragePath: String?) = RemoteResult.Success(Unit)
+        }
+
+        val repo = AutoSplitRepository(
+            dao = db.autoSplitDao(),
+            sessionPreferences = prefs,
+            authRemoteGateway = fakeAuth,
+            ledgerRemoteGateway = fakeLedger,
+            cashfreePaymentGateway = UnconfiguredCashfreePaymentGateway(),
+            scheduleBackgroundSync = {}
+        )
+        simulateUnauthorized = false
+        repo.signInWithEmail("a@test", "pw")
+
+        // Expire session & attempt save -> entry stays locally with SYNC_FAILED + AuthExpired banner
+        simulateUnauthorized = true
+        repo.saveExpense("hh-1", "user-a", "op-auth-1", "Coffee", 12000L, "user-a", "2026-12-04", listOf("user-a", "user-b")).getOrThrow()
+        assertEquals(QueueWorkerOutcome.AUTH_EXPIRED, repo.drainQueueForWorker("user-a"))
+        val expiredLedger = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(SyncStatus.SYNC_FAILED, expiredLedger.expenses.single().syncStatus)
+        assertEquals(1, db.autoSplitDao().getQueuedOperationsForUser("user-a").size)
+
+        // Signing back in drains the queued expense automatically
+        simulateUnauthorized = false
+        repo.signInWithEmail("a@test", "pw")
+        val afterReauth = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(SyncStatus.SYNCED, afterReauth.expenses.single().syncStatus)
+        assertEquals(0, db.autoSplitDao().getQueuedOperationsForUser("user-a").size)
+
+        // Forbidden rejection blocks background retries without deleting local entry, allowing manual discard
+        simulateForbidden = true
+        repo.saveExpense("hh-1", "user-a", "op-forb-2", "Blocked test", 5000L, "user-a", "2026-12-04", listOf("user-a", "user-b")).getOrThrow()
+        assertEquals(QueueWorkerOutcome.COMPLETED, repo.drainQueueForWorker("user-a"))
+        assertTrue(db.autoSplitDao().getUnblockedQueuedOperationsForUser("user-a").isEmpty())
+        val failedItem = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready)
+            .data.expenses.first { it.clientOperationId == "op-forb-2" }
+        assertEquals(SyncStatus.SYNC_FAILED, failedItem.syncStatus)
+
+        repo.discardFailedExpense("user-a", failedItem.id)
+        val afterDiscard = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertTrue(afterDiscard.expenses.none { it.clientOperationId == "op-forb-2" })
     }
 }

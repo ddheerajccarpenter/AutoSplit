@@ -18,7 +18,8 @@ data class SessionState(
     val authToken: String? = null,
     val refreshToken: String? = null,
     val userEmail: String? = null,
-    val rentRemindersEnabled: Boolean = true
+    val rentRemindersEnabled: Boolean = true,
+    val shakeToAddEnabled: Boolean = true
 ) {
     val isAuthenticated: Boolean
         get() = !householdId.isNullOrBlank() && !signedInMemberId.isNullOrBlank()
@@ -33,6 +34,7 @@ class SessionPreferences(private val context: Context) {
         val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         val USER_EMAIL = stringPreferencesKey("user_email")
         val RENT_REMINDERS_ENABLED = booleanPreferencesKey("rent_reminders_enabled")
+        val SHAKE_TO_ADD_ENABLED = booleanPreferencesKey("shake_to_add_enabled")
     }
 
     val sessionFlow: Flow<SessionState> = context.sessionDataStore.data.map { prefs ->
@@ -42,7 +44,8 @@ class SessionPreferences(private val context: Context) {
             authToken = prefs[Keys.AUTH_TOKEN],
             refreshToken = prefs[Keys.REFRESH_TOKEN],
             userEmail = prefs[Keys.USER_EMAIL],
-            rentRemindersEnabled = prefs[Keys.RENT_REMINDERS_ENABLED] ?: true
+            rentRemindersEnabled = prefs[Keys.RENT_REMINDERS_ENABLED] ?: true,
+            shakeToAddEnabled = prefs[Keys.SHAKE_TO_ADD_ENABLED] ?: true
         )
     }
 
@@ -65,6 +68,12 @@ class SessionPreferences(private val context: Context) {
     suspend fun setRentRemindersEnabled(enabled: Boolean) {
         context.sessionDataStore.edit { prefs ->
             prefs[Keys.RENT_REMINDERS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setShakeToAddEnabled(enabled: Boolean) {
+        context.sessionDataStore.edit { prefs ->
+            prefs[Keys.SHAKE_TO_ADD_ENABLED] = enabled
         }
     }
 

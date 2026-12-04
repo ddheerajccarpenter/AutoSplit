@@ -24,9 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
-import com.autosplit.app.core.motion.rememberReducedMotionEnabled
-import com.autosplit.app.core.motion.rememberSpringPressState
-import com.autosplit.app.core.motion.springPressScale
+import com.autosplit.app.core.motion.PressWeight
+import com.autosplit.app.core.motion.elasticDirectionalPress
+import com.autosplit.app.core.motion.rememberDirectionalPressController
 import com.autosplit.app.domain.model.SyncStatus
 
 @Composable
@@ -40,16 +40,17 @@ fun SpringButton(
     content: @Composable () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val reducedMotion = rememberReducedMotionEnabled()
-    val pressState by rememberSpringPressState(
-        interactionSource = interactionSource,
-        reducedMotion = reducedMotion || !enabled,
-        pressedScale = 0.97f
-    )
+    val pressController = rememberDirectionalPressController()
 
     Button(
         onClick = onClick,
-        modifier = modifier.springPressScale(pressState),
+        modifier = modifier.elasticDirectionalPress(
+            controller = pressController,
+            interactionSource = interactionSource,
+            enabled = enabled,
+            weight = PressWeight.MEDIUM,
+            shape = shape
+        ),
         enabled = enabled,
         shape = shape,
         colors = colors,
@@ -68,16 +69,17 @@ fun SpringOutlinedButton(
     content: @Composable () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val reducedMotion = rememberReducedMotionEnabled()
-    val pressState by rememberSpringPressState(
-        interactionSource = interactionSource,
-        reducedMotion = reducedMotion || !enabled,
-        pressedScale = 0.97f
-    )
+    val pressController = rememberDirectionalPressController()
 
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.springPressScale(pressState),
+        modifier = modifier.elasticDirectionalPress(
+            controller = pressController,
+            interactionSource = interactionSource,
+            enabled = enabled,
+            weight = PressWeight.LIGHT,
+            shape = shape
+        ),
         enabled = enabled,
         shape = shape,
         interactionSource = interactionSource,

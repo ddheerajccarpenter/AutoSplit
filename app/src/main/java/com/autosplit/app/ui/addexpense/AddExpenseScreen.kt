@@ -1,8 +1,14 @@
 package com.autosplit.app.ui.addexpense
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +51,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -52,8 +61,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.autosplit.app.core.currency.PaiseMath
+import com.autosplit.app.core.motion.PressWeight
+import com.autosplit.app.core.motion.elasticClickable
+import com.autosplit.app.core.motion.rememberReducedMotionEnabled
 import com.autosplit.app.core.time.PeriodFilter
 import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
@@ -76,6 +89,8 @@ import java.util.UUID
 fun AddExpenseScreen(
     ledgerState: LoadState<HouseholdLedgerSnapshot>,
     editingExpenseId: String? = null,
+    focusAmountOnEntry: Boolean = false,
+    shakePulseTrigger: Int = 0,
     onBack: () -> Unit,
     onRetryLoad: () -> Unit,
     onSaveExpense: suspend (
@@ -103,6 +118,25 @@ fun AddExpenseScreen(
 ) {
     val scope = rememberCoroutineScope()
     val clientOperationId = rememberSaveable { UUID.randomUUID().toString() }
+    val amountFocusRequester = remember { FocusRequester() }
+    val amountPulseAnim = remember { Animatable(1f) }
+    val reducedMotion = rememberReducedMotionEnabled()
+
+    LaunchedEffect(focusAmountOnEntry, shakePulseTrigger) {
+        if (focusAmountOnEntry || shakePulseTrigger > 0) {
+            runCatching { amountFocusRequester.requestFocus() }
+            if (!reducedMotion) {
+                amountPulseAnim.snapTo(0.92f)
+                amountPulseAnim.animateTo(
+                    1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.42f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            }
+        }
+    }
 
     val snapshot = (ledgerState as? LoadState.Ready)?.data
     val existingExpense = remember(snapshot, editingExpenseId) {
@@ -412,7 +446,13 @@ fun AddExpenseScreen(
                                     capitalization = KeyboardCapitalization.Sentences,
                                     imeAction = ImeAction.Next
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(amountFocusRequester)
+                                    .graphicsLayer {
+                                        scaleX = amountPulseAnim.value
+                                        scaleY = amountPulseAnim.value
+                                    }
                             )
                         }
 
@@ -452,7 +492,13 @@ fun AddExpenseScreen(
                                     keyboardType = KeyboardType.Decimal,
                                     imeAction = ImeAction.Done
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(amountFocusRequester)
+                                    .graphicsLayer {
+                                        scaleX = amountPulseAnim.value
+                                        scaleY = amountPulseAnim.value
+                                    }
                             )
                         }
 
@@ -480,7 +526,11 @@ fun AddExpenseScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .clickable(role = Role.Button) { payerExpanded = !payerExpanded }
+                                        .elasticClickable(
+                                            weight = PressWeight.LIGHT,
+                                            shape = RoundedCornerShape(14.dp),
+                                            role = Role.Button
+                                        ) { payerExpanded = !payerExpanded }
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -502,7 +552,13 @@ fun AddExpenseScreen(
                                         )
                                     }
                                 }
-                                AnimatedVisibility(visible = payerExpanded) {
+                                AnimatedVisibility(
+                                    visible = payerExpanded,
+                                    enter = expandVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) +
+                                        scaleIn(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.94f),
+                                    exit = shrinkVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) +
+                                        scaleOut(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium), targetScale = 0.94f)
+                                ) {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -548,7 +604,11 @@ fun AddExpenseScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .clickable(role = Role.Button) {
+                                        .elasticClickable(
+                                            weight = PressWeight.LIGHT,
+                                            shape = RoundedCornerShape(14.dp),
+                                            role = Role.Button
+                                        ) {
                                             participantsExpanded = !participantsExpanded
                                         }
                                 ) {
@@ -576,7 +636,13 @@ fun AddExpenseScreen(
                                         )
                                     }
                                 }
-                                AnimatedVisibility(visible = participantsExpanded) {
+                                AnimatedVisibility(
+                                    visible = participantsExpanded,
+                                    enter = expandVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) +
+                                        scaleIn(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.94f),
+                                    exit = shrinkVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) +
+                                        scaleOut(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium), targetScale = 0.94f)
+                                ) {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -611,7 +677,11 @@ fun AddExpenseScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clickable(role = Role.Button) { showDatePicker = true }
+                                .elasticClickable(
+                                    weight = PressWeight.LIGHT,
+                                    shape = RoundedCornerShape(16.dp),
+                                    role = Role.Button
+                                ) { showDatePicker = true }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -620,11 +690,22 @@ fun AddExpenseScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "Purchase date",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FaIcon(
+                                        icon = FaSolidIcon.CALENDAR_DAYS,
+                                        contentDescription = null,
+                                        size = 14.dp,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Purchase date",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -690,7 +771,12 @@ private fun MemberSelectionPill(
         modifier = Modifier
             .heightIn(min = 48.dp)
             .semantics { selected = isSelected }
-            .clickable(role = role, onClick = onClick)
+            .elasticClickable(
+                weight = PressWeight.LIGHT,
+                shape = MaterialTheme.shapes.small,
+                role = role,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

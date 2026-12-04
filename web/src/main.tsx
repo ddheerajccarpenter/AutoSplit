@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import '@fortawesome/fontawesome-free/css/all.min.css';
+import '@zakisheriff/liquid-glass/styles.css';
 import './styles.css';
 import { App } from './App';
 

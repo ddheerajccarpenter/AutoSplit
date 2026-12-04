@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
@@ -85,11 +86,7 @@ class AppUpdateManager(
         return@withContext try {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val outFile = File(updatesDir, "AutoSplit-v${update.versionName}.apk")
-            URL(update.apkUrl).openStream().use { input ->
-                outFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
+            downloadHttpsWithRedirects(update.apkUrl, outFile)
             val actualSha = sha256Hex(outFile)
             if (!actualSha.equals(update.sha256, ignoreCase = true)) {
                 outFile.delete()
@@ -102,6 +99,44 @@ class AppUpdateManager(
         } catch (e: Exception) {
             RemoteResult.Failure(RemoteFailureReason.SERVER_ERROR, e.message ?: "Failed to download APK.")
         }
+    }
+
+    private fun downloadHttpsWithRedirects(initialUrl: String, outFile: File) {
+        var currentUrl = initialUrl
+        var redirects = 0
+        while (redirects <= 5) {
+            if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+                throw SecurityException("APK redirect target must use HTTPS.")
+            }
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 20_000
+                readTimeout = 45_000
+                setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")?.takeIf { it.isNotBlank() }
+                        ?: throw IOException("Redirect without Location header ($code).")
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw IOException("Download failed with HTTP $code.")
+                }
+                conn.inputStream.use { input ->
+                    outFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                return
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IOException("Too many redirects while downloading APK.")
     }
 
     fun launchAndroidInstaller(context: Context, apkFile: File) {

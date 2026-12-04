@@ -89,4 +89,110 @@ class SupabaseRemoteClientTest {
         assertTrue(res is RemoteResult.Failure)
         assertEquals(RemoteFailureReason.CONFLICT, (res as RemoteResult.Failure).reason)
     }
+
+    @Test
+    fun createExpenseAtomic_parsesJsonbRecordWithSyncSeqAndShares() = runTest {
+        val mockTransport = object : HttpTransport {
+            override suspend fun request(method: String, url: String, headers: Map<String, String>, body: String?): HttpResponseData {
+                return HttpResponseData(
+                    200,
+                    """
+                    {
+                      "id": "e1",
+                      "household_id": "h1",
+                      "client_operation_id": "op1",
+                      "description": "Milk",
+                      "amount_paise": 1500,
+                      "payer_user_id": "u1",
+                      "recorded_by_user_id": "u1",
+                      "purchase_date": "2026-12-04",
+                      "version": 1,
+                      "sync_seq": 42,
+                      "created_at": "2026-12-04T06:00:00Z",
+                      "shares": [
+                        {"user_id": "u1", "share_paise": 500},
+                        {"user_id": "u2", "share_paise": 500},
+                        {"user_id": "u3", "share_paise": 500}
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            }
+        }
+        val client = SupabaseRemoteClient("https://project.supabase.co", "anon-key", mockTransport)
+        val exp = ExpenseRecord(
+            id = "e1",
+            clientOperationId = "op1",
+            householdId = "h1",
+            description = "Milk",
+            amountPaise = 1500L,
+            payerId = "u1",
+            recordedById = "u1",
+            purchaseDateIso = "2026-12-04",
+            participantShares = mapOf("u1" to 500L, "u2" to 500L, "u3" to 500L),
+            createdAtMillis = 1000L,
+            syncStatus = SyncStatus.WAITING_TO_SYNC
+        )
+        val res = client.createExpenseAtomic("tok", exp)
+        assertTrue(res is RemoteResult.Success)
+        val committed = (res as RemoteResult.Success).value
+        assertEquals(42L, committed.syncSeq)
+        assertEquals(SyncStatus.SYNCED, committed.syncStatus)
+        assertEquals(3, committed.participantShares.size)
+    }
+
+    @Test
+    fun pullHouseholdExpensesSince_parsesCursorPageAndMapsValidationErrors() = runTest {
+        val mockTransport = object : HttpTransport {
+            override suspend fun request(method: String, url: String, headers: Map<String, String>, body: String?): HttpResponseData {
+                return if (url.contains("pull_household_expenses_since")) {
+                    HttpResponseData(
+                        200,
+                        """
+                        {
+                          "items": [
+                            {
+                              "id": "e9",
+                              "household_id": "h1",
+                              "client_operation_id": "op9",
+                              "description": "Rice",
+                              "amount_paise": 10000,
+                              "payer_user_id": "u1",
+                              "recorded_by_user_id": "u2",
+                              "purchase_date": "2026-12-04",
+                              "version": 1,
+                              "sync_seq": 9,
+                              "created_at": "2026-12-04T07:00:00Z",
+                              "expense_shares": [
+                                {"user_id": "u1", "share_paise": 3334},
+                                {"user_id": "u2", "share_paise": 3333},
+                                {"user_id": "u3", "share_paise": 3333}
+                              ],
+                              "expense_edit_history": []
+                            }
+                          ],
+                          "next_cursor": 9,
+                          "has_more": false
+                        }
+                        """.trimIndent()
+                    )
+                } else {
+                    HttpResponseData(400, """{"message":"Share total does not equal expense amount"}""")
+                }
+            }
+        }
+        val client = SupabaseRemoteClient("https://project.supabase.co", "anon-key", mockTransport)
+        val pageRes = client.pullHouseholdExpensesSince("tok", "h1", afterSeq = 5L, limit = 50)
+        assertTrue(pageRes is RemoteResult.Success)
+        val page = (pageRes as RemoteResult.Success).value
+        assertEquals(9L, page.nextCursor)
+        assertFalse(page.hasMore)
+        assertEquals(1, page.items.size)
+        assertEquals(3334L, page.items.single().participantShares["u1"])
+
+        val invalidExp = page.items.single()
+        val valRes = client.createExpenseAtomic("tok", invalidExp)
+        assertTrue(valRes is RemoteResult.Failure)
+        assertEquals(RemoteFailureReason.VALIDATION_ERROR, (valRes as RemoteResult.Failure).reason)
+    }
 }

@@ -80,6 +80,7 @@ fun AccountScreen(
         qrStoragePath: String?
     ) -> Result<Unit>,
     onToggleRentReminders: (Boolean) -> Unit,
+    onToggleShakeToAdd: (Boolean) -> Unit = {},
     onChangePassword: suspend (String) -> RemoteResult<Unit>,
     onCheckForUpdate: () -> Unit,
     onDownloadAndInstallUpdate: (android.content.Context, com.autosplit.app.domain.model.AppUpdateInfo) -> Unit,
@@ -322,6 +323,50 @@ fun AccountScreen(
                             }
                         }
 
+                        // Gestures & shortcuts (Shake-to-Add-Amount)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FaIcon(
+                                        icon = FaSolidIcon.MOBILE_SCREEN_BUTTON,
+                                        contentDescription = null,
+                                        size = 18.dp,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Shake to add amount",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = "Shake phone gently to jump directly to Amount (₹).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = session?.shakeToAddEnabled ?: true,
+                                    onCheckedChange = onToggleShakeToAdd
+                                )
+                            }
+                        }
+
                         // Rent reminders preference
                         Surface(
                             shape = RoundedCornerShape(20.dp),
@@ -494,9 +539,9 @@ fun AccountScreen(
                                     onClick = onCheckForUpdate,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    FaIcon(icon = FaSolidIcon.ROTATE_RIGHT, contentDescription = null, size = 14.dp)
+                                    FaIcon(icon = FaSolidIcon.CLOUD_ARROW_DOWN, contentDescription = null, size = 14.dp)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Check for private update")
+                                    Text("Check for GitHub update")
                                 }
                             }
                         }
@@ -508,6 +553,13 @@ fun AccountScreen(
                                 .fillMaxWidth()
                                 .heightIn(min = 50.dp)
                         ) {
+                            FaIcon(
+                                icon = FaSolidIcon.RIGHT_FROM_BRACKET,
+                                contentDescription = null,
+                                size = 14.dp,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text("Sign out", color = MaterialTheme.colorScheme.error)
                         }
                     }

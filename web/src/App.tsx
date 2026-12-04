@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
+import {
+  GlassButton,
+  GlassCard,
+  GlassInput,
+  GlassNav,
+  GlassSegmented,
+  GlassSheet
+} from '@zakisheriff/liquid-glass';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 import {
   computeBalances,
@@ -60,6 +68,8 @@ export function App() {
   const [saveAttempt, setSaveAttempt] = useState<ExpenseSaveAttempt>(() => createSaveAttempt());
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savingExpense, setSavingExpense] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const primaryTabs: Tab[] = ['home', 'activity', 'balances'];
 
   // Payment details & password change
   const [myUpiId, setMyUpiId] = useState('');
@@ -388,7 +398,25 @@ export function App() {
         </button>
       </aside>
 
-      <main>
+      <main
+        onTouchStart={(e) => {
+          const t = e.changedTouches[0];
+          touchStartRef.current = { x: t.clientX, y: t.clientY };
+        }}
+        onTouchEnd={(e) => {
+          const start = touchStartRef.current;
+          touchStartRef.current = null;
+          if (!start) return;
+          const idx = primaryTabs.indexOf(tab);
+          if (idx === -1) return;
+          const dx = e.changedTouches[0].clientX - start.x;
+          const dy = e.changedTouches[0].clientY - start.y;
+          if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+            if (dx < 0 && idx < primaryTabs.length - 1) setTab(primaryTabs[idx + 1]);
+            if (dx > 0 && idx > 0) setTab(primaryTabs[idx - 1]);
+          }
+        }}
+      >
       {tab === 'home' && (
         <>
           <div className="wordmark-row">
@@ -424,20 +452,17 @@ export function App() {
           {(hasLoadedOnce || !ledgerError) && (
             <div className="desktop-grid">
               <div>
-                <div className="pill-bar">
-                  {(['DAY', 'WEEK', 'MONTH'] as SpendingPeriod[]).map((p) => (
-                    <button
-                      key={p}
-                      className={`pill-btn ${period === p ? 'active' : ''}`}
-                      onClick={() => {
-                        setPeriod(p);
-                        setPeriodOffset(0);
-                      }}
-                    >
-                      {p[0] + p.slice(1).toLowerCase()}
-                    </button>
-                  ))}
-                </div>
+                <GlassSegmented
+                  options={['Day', 'Week', 'Month']}
+                  value={(['DAY', 'WEEK', 'MONTH'] as SpendingPeriod[]).indexOf(period)}
+                  aria-label="Spending period"
+                  onChange={(idx) => {
+                    const periods: SpendingPeriod[] = ['DAY', 'WEEK', 'MONTH'];
+                    const next = periods[idx] ?? 'MONTH';
+                    setPeriod(next);
+                    setPeriodOffset(0);
+                  }}
+                />
 
                 <div className="row-between" style={{ marginTop: 10 }}>
                   <button className="btn btn-outline" onClick={() => setPeriodOffset((o) => o - 1)}>
@@ -582,14 +607,12 @@ export function App() {
             </div>
           )}
           <div style={{ display: 'grid', gap: 12 }}>
-            <input
-              className="input"
+            <GlassInput
               placeholder="What was it for?"
               value={desc}
               onChange={(e) => setDesc(e.target.value)}
             />
-            <input
-              className="input"
+            <GlassInput
               inputMode="decimal"
               placeholder="Amount (₹)"
               value={amountInput}
@@ -938,24 +961,22 @@ export function App() {
 
       </main>
 
-      {selectedExpense && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setSelectedExpense(null)}
-        >
-          <div className="detail-sheet" onClick={(e) => e.stopPropagation()}>
+      <GlassSheet
+        open={Boolean(selectedExpense)}
+        onClose={() => setSelectedExpense(null)}
+        aria-label={selectedExpense?.description ?? 'Expense details'}
+      >
+        {selectedExpense && (
+          <div style={{ padding: '4px 4px 12px' }}>
             <div className="row-between" style={{ marginBottom: 12 }}>
               <h2 style={{ margin: 0 }}>{selectedExpense.description}</h2>
-              <button
-                type="button"
-                className="btn btn-outline icon-btn"
+              <GlassButton
+                variant="glass"
+                size="sm"
                 aria-label="Close expense detail"
                 onClick={() => setSelectedExpense(null)}
-              >
-                ×
-              </button>
+                icon={<i className="fa-solid fa-xmark" />}
+              />
             </div>
             <div style={{ fontSize: 24, fontWeight: 700, marginBottom: 6 }}>
               {formatPaiseToRupees(selectedExpense.amountPaise)}
@@ -967,7 +988,7 @@ export function App() {
             <div style={{ color: 'var(--muted)', fontSize: 14, marginBottom: 14 }}>
               Recorded by {formatMemberLabel(members, selectedExpense.recordedById, session.user.id)}
             </div>
-            <div className="card" style={{ marginTop: 0 }}>
+            <GlassCard padding="14px 16px" radius="18px" tint="#4C6752">
               <strong>Participant shares</strong>
               {Object.entries(selectedExpense.participantShares)
                 .sort(([a], [b]) => a.localeCompare(b))
@@ -977,39 +998,39 @@ export function App() {
                     <strong>{formatPaiseToRupees(share)}</strong>
                   </div>
                 ))}
-            </div>
+            </GlassCard>
           </div>
+        )}
+      </GlassSheet>
+
+      {tab !== 'add' && (
+        <div className="floating-fab">
+          <GlassButton
+            variant="tinted-filled"
+            tint="#4C6752"
+            size="lg"
+            aria-label="Add expense"
+            icon={<i className="fa-solid fa-plus" />}
+            onClick={() => {
+              setSaveError(null);
+              setTab('add');
+            }}
+          />
         </div>
       )}
 
-      {tab !== 'add' && (
-        <button
-          type="button"
-          className="floating-fab"
-          aria-label="Add expense"
-          onClick={() => {
-            setSaveError(null);
-            setTab('add');
-          }}
-        >
-          <i className="fa-solid fa-plus" />
-        </button>
-      )}
-
-      <nav className="floating-nav" aria-label="Primary navigation">
-        <button className={`nav-item ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>
-          <i className="fa-solid fa-house" />
-          <span>Home</span>
-        </button>
-        <button className={`nav-item ${tab === 'activity' ? 'active' : ''}`} onClick={() => setTab('activity')}>
-          <i className="fa-solid fa-chart-simple" />
-          <span>Activity</span>
-        </button>
-        <button className={`nav-item ${tab === 'balances' ? 'active' : ''}`} onClick={() => setTab('balances')}>
-          <i className="fa-solid fa-scale-balanced" />
-          <span>Balances</span>
-        </button>
-      </nav>
+      <div className="floating-glass-dock">
+        <GlassNav
+          aria-label="Primary navigation"
+          activeIndex={Math.max(0, primaryTabs.indexOf(tab))}
+          onChange={(idx) => setTab(primaryTabs[idx] ?? 'home')}
+          items={[
+            { label: 'Home', icon: <i className="fa-solid fa-house" /> },
+            { label: 'Activity', icon: <i className="fa-solid fa-chart-simple" /> },
+            { label: 'Balances', icon: <i className="fa-solid fa-scale-balanced" /> }
+          ]}
+        />
+      </div>
     </div>
   );
 }

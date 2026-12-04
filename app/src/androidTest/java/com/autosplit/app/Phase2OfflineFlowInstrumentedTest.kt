@@ -18,7 +18,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -65,25 +67,49 @@ class Phase2OfflineFlowInstrumentedTest {
 
     @Test
     fun offlineEndToEnd_homeToAddExpenseReviewSharesAndSaveUpdatesHome() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as AutoSplitApplication
+
+        // Seed signed-in test household offline in test harness when Supabase endpoints are configured
+        // so we test authenticated offline flows end-to-end without bypassing product auth gates.
+        if (app.repository.isRemoteConfigured) {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                waitForText("Auto Split")
+                waitForText("Sign in")
+            }
+            runBlocking {
+                app.repository.createLocalHousehold(
+                    householdName = "Flat 302",
+                    signedInName = "Aarav",
+                    signedInContact = "",
+                    roommateTwoName = "Bhavya",
+                    roommateTwoContact = "",
+                    roommateThreeName = "Chirag",
+                    roommateThreeContact = ""
+                ).getOrThrow()
+            }
+        }
+
         ActivityScenario.launch(MainActivity::class.java).use {
-            // 1. Wait for Login/Provisioning screen and set up 3 real roommates locally
-            waitForText("Provision local household")
-            composeRule.onNodeWithText("Provision local household").performScrollTo().performClick()
+            if (!app.repository.isRemoteConfigured) {
+                waitForText("Provision local household")
+                composeRule.onNodeWithText("Provision local household").performScrollTo().performClick()
 
-            val setupFields = composeRule.onAllNodes(hasSetTextAction())
-            setupFields[0].performTextInput("Flat 302")
-            setupFields[1].performTextInput("Aarav")
-            setupFields[3].performTextInput("Bhavya")
-            setupFields[5].performTextInput("Chirag")
+                val setupFields = composeRule.onAllNodes(hasSetTextAction())
+                setupFields[0].performTextInput("Flat 302")
+                setupFields[1].performTextInput("Aarav")
+                setupFields[3].performTextInput("Bhavya")
+                setupFields[5].performTextInput("Chirag")
 
-            composeRule.onNodeWithText("Continue to Auto Split").performScrollTo().performClick()
+                composeRule.onNodeWithText("Continue to Auto Split").performScrollTo().performClick()
+            }
 
-            // 2. Wait for Room ledger to emit Ready state (₹0 totals) and dismiss Dec rent popup if shown
+            // 2. Wait for Room ledger to emit Ready state (₹0 totals) and dismiss any rent/sync dialog/banner
             waitForText("Overview")
             waitForText("₹0")
             val dismissButtons = composeRule.onAllNodesWithText("Dismiss").fetchSemanticsNodes()
-            if (dismissButtons.isNotEmpty()) {
-                composeRule.onNodeWithText("Dismiss").performClick()
+            dismissButtons.forEach { _ ->
+                composeRule.onAllNodesWithText("Dismiss").onFirst().performClick()
                 composeRule.waitForIdle()
             }
 
@@ -113,8 +139,17 @@ class Phase2OfflineFlowInstrumentedTest {
             composeRule.onAllNodesWithText("₹100").onFirst().assertExists()
             composeRule.onNode(hasScrollToNodeAction())
                 .performScrollToNode(hasText("Groceries"))
-            composeRule.onNodeWithText("Groceries").assertExists()
-            composeRule.onNodeWithText("Waiting to sync").assertExists()
+            composeRule.onNodeWithText("Groceries").performClick()
+
+            // 7. Opening Groceries opens Activity Detail showing recorder, payer, and shares
+            waitForText("Recorded by You")
+            composeRule.onNodeWithText("₹33.34").assertExists()
+
+            // 8. Navigate back from sheet and swipe horizontally onto Balances page via HorizontalPager
+            androidx.test.espresso.Espresso.pressBack()
+            composeRule.waitForIdle()
+            composeRule.onRoot().performTouchInput { swipeLeft() }
+            waitForText("Owed to you")
         }
     }
 }

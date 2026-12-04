@@ -8,7 +8,6 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.autosplit.app.core.currency.PaiseMath
+import com.autosplit.app.core.motion.PressWeight
+import com.autosplit.app.core.motion.elasticClickable
 import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
 import com.autosplit.app.core.ui.LedgerErrorCard
@@ -840,7 +841,11 @@ private fun YouOweRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenDetail),
+            .elasticClickable(
+                weight = PressWeight.HEAVY,
+                shape = MaterialTheme.shapes.medium,
+                onClick = onOpenDetail
+            ),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -893,7 +898,11 @@ private fun OwedToYouRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenDetail),
+            .elasticClickable(
+                weight = PressWeight.HEAVY,
+                shape = MaterialTheme.shapes.medium,
+                onClick = onOpenDetail
+            ),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)

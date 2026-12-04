@@ -825,6 +825,10 @@ class AutoSplitRepository(
         sessionPreferences.setRentRemindersEnabled(enabled)
     }
 
+    suspend fun setShakeToAddEnabled(enabled: Boolean) {
+        sessionPreferences.setShakeToAddEnabled(enabled)
+    }
+
     suspend fun startCashfreeSettlement(
         householdId: String,
         signedInMemberId: String,

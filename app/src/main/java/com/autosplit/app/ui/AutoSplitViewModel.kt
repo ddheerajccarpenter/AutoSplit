@@ -296,6 +296,12 @@ class AutoSplitViewModel(
         }
     }
 
+    fun setShakeToAddEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setShakeToAddEnabled(enabled)
+        }
+    }
+
     suspend fun saveExpense(
         householdId: String,
         signedInMemberId: String,

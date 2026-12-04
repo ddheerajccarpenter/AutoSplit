@@ -301,4 +301,132 @@ class AutoSplitScreensTest {
         composeRule.onNodeWithText("Balances").assertExists()
         composeRule.onNodeWithContentDescription("Add expense").assertExists()
     }
+
+    @Test
+    fun activityScreen_displaysExpenseDetailWithRecorderPayerFormerMemberAndRetryDiscard() {
+        var retriedId: String? = null
+        val failedExpense = ExpenseRecord(
+            id = "e-failed",
+            clientOperationId = "op-failed",
+            householdId = "h1",
+            description = "Water jar",
+            amountPaise = 10_000L,
+            payerId = "m2",
+            recordedById = "m1",
+            purchaseDateIso = "2026-12-04",
+            participantShares = mapOf("m1" to 3334L, "m2" to 3333L, "m-former" to 3333L),
+            createdAtMillis = 5000L,
+            syncStatus = SyncStatus.SYNC_FAILED,
+            syncError = "Forbidden: membership revoked"
+        )
+        val ready = LoadState.Ready(
+            ActivityUiData(
+                householdId = "h1",
+                signedInMemberId = "m1",
+                membersById = testMembers.take(2).associateBy { it.id },
+                entries = listOf(ActivityEntry.Purchase(failedExpense))
+            )
+        )
+
+        composeRule.setContent {
+            AutoSplitTheme {
+                ActivityScreen(
+                    activityState = ready,
+                    initialSelectedExpenseId = "e-failed",
+                    syncBannerState = SyncBannerState.Error("Offline"),
+                    onRetry = {},
+                    onRetryFailedExpense = { retriedId = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Offline").assertExists()
+        composeRule.onNodeWithText("Recorded by You").assertExists()
+        composeRule.onNodeWithText("Former member (m-fo)").assertExists()
+        composeRule.onNodeWithText("Forbidden: membership revoked").assertExists()
+        composeRule.onNodeWithText("Retry upload").performClick()
+        assertTrue(retriedId == "e-failed")
+    }
+
+    @Test
+    fun homeScreen_authExpiredBannerPreservesCachedTotalsAndShowsSignInRecovery() {
+        var signedInPressed = false
+        val ready = LoadState.Ready(
+            HomeUiData(
+                household = testHousehold,
+                signedInMember = testMembers.first(),
+                membersById = testMembers.associateBy { it.id },
+                overview = PeriodOverview(10_000L, 3_334L, emptyList(), "December 2026"),
+                currentMonthRentStatus = unpaidRent,
+                pendingOperationsCount = 1
+            )
+        )
+
+        composeRule.setContent {
+            AutoSplitTheme {
+                HomeScreen(
+                    homeState = ready,
+                    selectedPeriod = SpendingPeriod.MONTH,
+                    periodOffset = 0,
+                    syncBannerState = SyncBannerState.AuthExpired("Session expired. Sign in again."),
+                    onSelectPeriod = {},
+                    onShiftPeriod = {},
+                    onRetry = {},
+                    onDismissSyncBanner = {},
+                    onSignInAgain = { signedInPressed = true }
+                )
+            }
+        }
+
+        // Cached totals remain visible instead of resetting to ₹0
+        composeRule.onNodeWithText("₹100").assertExists()
+        composeRule.onNodeWithText("₹33.34").assertExists()
+        composeRule.onNodeWithText("Sign in").performClick()
+        assertTrue(signedInPressed)
+    }
+
+    @Test
+    fun accountScreen_rendersShakeToAddAmountToggleAndHandlesToggleChange() {
+        var latestShakeSetting: Boolean? = null
+        val snap = HouseholdLedgerSnapshot(
+            household = testHousehold,
+            members = testMembers,
+            signedInMember = testMembers.first(),
+            expenses = emptyList(),
+            repayments = emptyList(),
+            currentMonthRentStatus = unpaidRent,
+            pendingOperationsCount = 0
+        )
+
+        composeRule.setContent {
+            AutoSplitTheme {
+                com.autosplit.app.ui.account.AccountScreen(
+                    ledgerState = LoadState.Ready(snap),
+                    session = com.autosplit.app.data.local.prefs.SessionState(
+                        householdId = "h1",
+                        signedInMemberId = "m1",
+                        rentRemindersEnabled = true,
+                        shakeToAddEnabled = true
+                    ),
+                    updateCheckState = UpdateCheckUiState.Idle,
+                    onBack = {},
+                    onRetryLoad = {},
+                    onSavePaymentDetails = { _, _, _, _ -> Result.success(Unit) },
+                    onToggleRentReminders = {},
+                    onToggleShakeToAdd = { latestShakeSetting = it },
+                    onChangePassword = { com.autosplit.app.data.remote.RemoteResult.Success(Unit) },
+                    onCheckForUpdate = {},
+                    onDownloadAndInstallUpdate = { _, _ -> },
+                    onSignOut = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Shake to add amount").performScrollTo().assertExists()
+        val switches = composeRule.onAllNodes(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+        )
+        switches[0].performScrollTo().performClick()
+        assertTrue(latestShakeSetting == false)
+    }
 }

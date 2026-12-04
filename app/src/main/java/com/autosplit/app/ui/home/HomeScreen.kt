@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +55,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.autosplit.app.BuildConfig
 import com.autosplit.app.core.currency.PaiseMath
+import com.autosplit.app.core.motion.PressWeight
+import com.autosplit.app.core.motion.elasticClickable
 import com.autosplit.app.core.time.PeriodFilter
 import com.autosplit.app.core.time.SpendingPeriod
 import com.autosplit.app.core.ui.FaIcon
@@ -465,7 +466,9 @@ private fun PeriodPillSelector(
                             }
                         )
                         .semantics { selected = isSelected }
-                        .clickable(
+                        .elasticClickable(
+                            weight = PressWeight.LIGHT,
+                            shape = RoundedCornerShape(50),
                             role = Role.Tab,
                             onClick = { onSelectPeriod(period) }
                         )
@@ -687,7 +690,11 @@ private fun RecentExpenseRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .elasticClickable(
+                weight = PressWeight.HEAVY,
+                shape = MaterialTheme.shapes.medium,
+                onClick = onClick
+            ),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
