@@ -6,6 +6,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -13,10 +15,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.autosplit.app.core.time.SpendingPeriod
-import com.autosplit.app.data.remote.RemoteFailureReason
-import com.autosplit.app.data.remote.RemoteResult
 import com.autosplit.app.data.repository.SyncBannerState
 import com.autosplit.app.domain.model.ActivityEntry
 import com.autosplit.app.domain.model.BalanceSummary
@@ -26,7 +27,9 @@ import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
 import com.autosplit.app.domain.model.MemberBalance
+import com.autosplit.app.domain.model.MonthlyRentStatus
 import com.autosplit.app.domain.model.PeriodOverview
+import com.autosplit.app.domain.model.RentPaymentStatus
 import com.autosplit.app.domain.model.SyncStatus
 import com.autosplit.app.navigation.FloatingAddExpenseButton
 import com.autosplit.app.navigation.FloatingBottomNavigationBar
@@ -49,21 +52,24 @@ class AutoSplitScreensTest {
     val composeRule = createComposeRule()
 
     private val testMembers = listOf(
-        Member("m1", "h1", "Member One", "", 0, isSignedInUser = true),
-        Member("m2", "h1", "Member Two", "", 1, isSignedInUser = false),
+        Member("m1", "h1", "Member One", "", 0, isSignedInUser = true, upiId = "m1@upi"),
+        Member("m2", "h1", "Member Two", "", 1, isSignedInUser = false, upiId = "m2@upi"),
         Member("m3", "h1", "Member Three", "", 2, isSignedInUser = false)
     )
 
     private val testHousehold = HouseholdConfig(id = "h1", name = "Room 4B")
+    private val unpaidRent = MonthlyRentStatus("h1", "m1", "2026-12", RentPaymentStatus.UNPAID, 550_000L, popupDismissed = true)
 
     @Test
-    fun homeScreen_emptyLoadedStateShowsConfiguredRentZeroTotalsAndEmptyMessage() {
+    fun homeScreen_emptyLoadedStateShowsWireframeOverviewRentZeroTotalsAndEmptyMessage() {
         val ready = LoadState.Ready(
             HomeUiData(
                 household = testHousehold,
                 signedInMember = testMembers.first(),
                 membersById = testMembers.associateBy { it.id },
-                overview = PeriodOverview(0L, 0L, emptyList())
+                overview = PeriodOverview(0L, 0L, emptyList(), "December 2026"),
+                currentMonthRentStatus = unpaidRent,
+                pendingOperationsCount = 0
             )
         )
 
@@ -72,19 +78,27 @@ class AutoSplitScreensTest {
                 HomeScreen(
                     homeState = ready,
                     selectedPeriod = SpendingPeriod.MONTH,
+                    periodOffset = 0,
                     syncBannerState = SyncBannerState.Idle,
                     onSelectPeriod = {},
+                    onShiftPeriod = {},
                     onRetry = {},
                     onDismissSyncBanner = {}
                 )
             }
         }
 
-        composeRule.onNodeWithText("Room spending (Month)").assertExists()
+        composeRule.onNodeWithText("Overview").assertExists()
+        composeRule.onNodeWithText("Room spending").assertExists()
+        composeRule.onNodeWithText("My share").assertExists()
         composeRule.onAllNodesWithText("₹0").assertCountEquals(2)
-        composeRule.onNodeWithText("₹5,500 / person · 3 roommates").assertExists()
+        composeRule.onNodeWithText("Your rent").assertExists()
+        composeRule.onNodeWithText("₹5,500").assertExists()
+        composeRule.onNodeWithText("Room total").assertExists()
         composeRule.onNodeWithText("₹16,500").assertExists()
-        composeRule.onNodeWithText("No expenses yet").performScrollTo().assertExists()
+        composeRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasText("No expenses yet"))
+        composeRule.onNodeWithText("No expenses yet").assertExists()
     }
 
     @Test
@@ -94,8 +108,10 @@ class AutoSplitScreensTest {
                 HomeScreen(
                     homeState = LoadState.Loading,
                     selectedPeriod = SpendingPeriod.DAY,
+                    periodOffset = 0,
                     syncBannerState = SyncBannerState.Idle,
                     onSelectPeriod = {},
+                    onShiftPeriod = {},
                     onRetry = {},
                     onDismissSyncBanner = {}
                 )
@@ -113,8 +129,10 @@ class AutoSplitScreensTest {
                 HomeScreen(
                     homeState = LoadState.Error("Network unavailable"),
                     selectedPeriod = SpendingPeriod.WEEK,
+                    periodOffset = 0,
                     syncBannerState = SyncBannerState.Idle,
                     onSelectPeriod = {},
+                    onShiftPeriod = {},
                     onRetry = { retried = true },
                     onDismissSyncBanner = {}
                 )
@@ -134,7 +152,8 @@ class AutoSplitScreensTest {
             members = testMembers,
             signedInMember = testMembers.first(),
             expenses = emptyList(),
-            repayments = emptyList()
+            repayments = emptyList(),
+            currentMonthRentStatus = unpaidRent
         )
 
         composeRule.setContent {
@@ -143,27 +162,34 @@ class AutoSplitScreensTest {
                     ledgerState = LoadState.Ready(snapshot),
                     onBack = {},
                     onRetryLoad = {},
-                    onSaveExpense = { _, _, _, _, _, _ -> Result.success(true) },
+                    onSaveExpense = { _, _, _, _, _, _, _, _ -> Result.success(true) },
                     onSaved = {}
                 )
             }
         }
 
+        composeRule.onNodeWithText("Add expense").assertExists()
+        composeRule.onNodeWithText("Paid by").assertExists()
+        composeRule.onNodeWithText("You").assertExists()
+        composeRule.onNodeWithText("All 3 roommates").assertExists()
         composeRule.onNodeWithText("Save expense").assertIsNotEnabled()
-        composeRule.onNodeWithText("Description").performTextInput("Milk and bread")
-        composeRule.onNodeWithText("Amount (₹)").performTextInput("100")
 
-        composeRule.onNodeWithText("₹33.34").assertExists()
+        val textFields = composeRule.onAllNodes(hasSetTextAction())
+        textFields[0].performTextInput("Milk and bread")
+        textFields[1].performTextInput("100")
+
+        composeRule.onNodeWithText("₹33.34").performScrollTo().assertExists()
         composeRule.onAllNodesWithText("₹33.33").assertCountEquals(2)
         composeRule.onNodeWithText("Save expense").assertIsEnabled()
 
-        // Exclude Member Three via participant Checkbox -> remaining 2 split ₹50 each
+        // Expand Split between selector and exclude Member Three -> remaining 2 split ₹50 each
+        composeRule.onNodeWithText("All 3 roommates").performScrollTo().performClick()
         composeRule.onNode(
             hasText("Member Three") and
                 SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
         ).performScrollTo().performClick()
 
-        composeRule.onNodeWithText("2 of 3 selected").assertExists()
+        composeRule.onNodeWithText("2 of 3 roommates").assertExists()
         composeRule.onAllNodesWithText("₹50").assertCountEquals(2)
     }
 
@@ -171,11 +197,13 @@ class AutoSplitScreensTest {
     fun activityScreen_showsPurchaseLabelAndWaitingToSyncBadge() {
         val expense = ExpenseRecord(
             id = "e1",
-            clientTransactionId = "tx1",
+            clientOperationId = "tx1",
             householdId = "h1",
             description = "WiFi bill",
             amountPaise = 99_900L,
             payerId = "m1",
+            recordedById = "m1",
+            purchaseDateIso = "2026-12-04",
             participantShares = mapOf("m1" to 33_300L, "m2" to 33_300L, "m3" to 33_300L),
             createdAtMillis = 1_764_830_000_000L,
             syncStatus = SyncStatus.WAITING_TO_SYNC
@@ -186,6 +214,7 @@ class AutoSplitScreensTest {
                 ActivityScreen(
                     activityState = LoadState.Ready(
                         ActivityUiData(
+                            householdId = "h1",
                             signedInMemberId = "m1",
                             membersById = testMembers.associateBy { it.id },
                             entries = listOf(ActivityEntry.Purchase(expense))
@@ -202,7 +231,7 @@ class AutoSplitScreensTest {
     }
 
     @Test
-    fun balancesScreen_showsRealBalanceWithSettleUpActionAndErrorRetry() {
+    fun balancesScreen_emptyStateMatchesWireframeAndErrorNeverShowsZero() {
         composeRule.setContent {
             AutoSplitTheme {
                 BalancesScreen(
@@ -210,17 +239,43 @@ class AutoSplitScreensTest {
                         BalancesUiData(
                             householdId = "h1",
                             signedInMember = testMembers.first(),
+                            membersById = testMembers.associateBy { it.id },
+                            summary = BalanceSummary(emptyList(), emptyList()),
+                            expenses = emptyList(),
+                            repayments = emptyList()
+                        )
+                    ),
+                    onRetry = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("You owe").assertExists()
+        composeRule.onNodeWithText("Owed to you").assertExists()
+        composeRule.onAllNodesWithText("₹0").assertCountEquals(2)
+        composeRule.onNodeWithText("No balances yet").assertExists()
+        composeRule.onNodeWithText("Settle up").assertDoesNotExist()
+    }
+
+    @Test
+    fun balancesScreen_showsRealBalanceWithSettleUpAction() {
+        composeRule.setContent {
+            AutoSplitTheme {
+                BalancesScreen(
+                    balancesState = LoadState.Ready(
+                        BalancesUiData(
+                            householdId = "h1",
+                            signedInMember = testMembers.first(),
+                            membersById = testMembers.associateBy { it.id },
                             summary = BalanceSummary(
                                 youOwe = listOf(MemberBalance(testMembers[1], 10_000L)),
                                 owedToYou = emptyList()
-                            )
+                            ),
+                            expenses = emptyList(),
+                            repayments = emptyList()
                         )
                     ),
-                    onRetry = {},
-                    onRecordConfirmedDirectRepayment = { _, _, _, _, _ -> Result.success(true) },
-                    onStartCashfreeSettlement = { _, _, _, _, _ ->
-                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "Not configured")
-                    }
+                    onRetry = {}
                 )
             }
         }

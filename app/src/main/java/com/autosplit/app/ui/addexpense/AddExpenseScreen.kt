@@ -1,5 +1,6 @@
 package com.autosplit.app.ui.addexpense
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +33,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,11 +48,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.autosplit.app.core.currency.PaiseMath
+import com.autosplit.app.core.time.PeriodFilter
 import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
 import com.autosplit.app.core.ui.LedgerErrorCard
@@ -57,46 +64,89 @@ import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
 import com.autosplit.app.ui.theme.AutoSplitSpacing
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.UUID
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AddExpenseScreen(
     ledgerState: LoadState<HouseholdLedgerSnapshot>,
+    editingExpenseId: String? = null,
     onBack: () -> Unit,
     onRetryLoad: () -> Unit,
     onSaveExpense: suspend (
         householdId: String,
-        clientTransactionId: String,
+        signedInMemberId: String,
+        clientOperationId: String,
         description: String,
         amountPaise: Long,
         payerId: String,
+        purchaseDateIso: String,
         orderedParticipantIds: List<String>
     ) -> Result<Boolean>,
+    onEditExpense: suspend (
+        householdId: String,
+        signedInMemberId: String,
+        expenseId: String,
+        newDescription: String,
+        newAmountPaise: Long,
+        newPayerId: String,
+        newPurchaseDateIso: String,
+        orderedParticipantIds: List<String>
+    ) -> Result<Unit> = { _, _, _, _, _, _, _, _ -> Result.success(Unit) },
     onSaved: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val clientTransactionId = rememberSaveable { UUID.randomUUID().toString() }
+    val clientOperationId = rememberSaveable { UUID.randomUUID().toString() }
 
-    // Description and amount strictly blank on entry
+    val snapshot = (ledgerState as? LoadState.Ready)?.data
+    val existingExpense = remember(snapshot, editingExpenseId) {
+        if (editingExpenseId == null) null
+        else snapshot?.expenses?.firstOrNull { it.id == editingExpenseId }
+    }
+
+    // Description and amount start strictly blank on new expense; preserved across rotation
     var description by rememberSaveable { mutableStateOf("") }
     var amountInput by rememberSaveable { mutableStateOf("") }
     var selectedPayerId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedParticipantIds by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    var purchaseDateIso by rememberSaveable { mutableStateOf<String?>(null) }
+    var initializedFromEdit by rememberSaveable { mutableStateOf(false) }
+
+    var payerExpanded by rememberSaveable { mutableStateOf(false) }
+    var participantsExpanded by rememberSaveable { mutableStateOf(false) }
+    var showDatePicker by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
 
-    val snapshot = (ledgerState as? LoadState.Ready)?.data
-
-    // Initialize defaults from actual authenticated household members once loaded
-    LaunchedEffect(snapshot?.household?.id, snapshot?.members) {
+    LaunchedEffect(snapshot?.household?.id, snapshot?.members, existingExpense?.id) {
         if (snapshot != null) {
-            if (selectedPayerId == null) {
-                selectedPayerId = snapshot.signedInMember.id
-            }
-            if (selectedParticipantIds == null) {
-                selectedParticipantIds = snapshot.members.sortedBy { it.sortOrder }.map { it.id }
+            if (existingExpense != null && !initializedFromEdit) {
+                initializedFromEdit = true
+                description = existingExpense.description
+                amountInput = BigDecimal(existingExpense.amountPaise)
+                    .movePointLeft(2)
+                    .stripTrailingZeros()
+                    .toPlainString()
+                selectedPayerId = existingExpense.payerId
+                selectedParticipantIds = existingExpense.participantShares.keys.toList()
+                purchaseDateIso = existingExpense.purchaseDateIso
+            } else if (existingExpense == null) {
+                if (selectedPayerId == null) {
+                    selectedPayerId = snapshot.signedInMember.id
+                }
+                if (selectedParticipantIds == null) {
+                    selectedParticipantIds = snapshot.members.sortedBy { it.sortOrder }.map { it.id }
+                }
+                if (purchaseDateIso == null) {
+                    purchaseDateIso = PeriodFilter.todayInHousehold(
+                        timezoneId = snapshot.household.timezone
+                    ).toString()
+                }
             }
         }
     }
@@ -121,6 +171,7 @@ fun AddExpenseScreen(
     }
 
     val effectivePayerId = selectedPayerId ?: snapshot?.signedInMember?.id
+    val effectiveDateIso = purchaseDateIso ?: PeriodFilter.todayInHousehold().toString()
     val isFormValid = snapshot != null &&
         description.isNotBlank() &&
         parsedPaise != null &&
@@ -137,20 +188,67 @@ fun AddExpenseScreen(
         scope.launch {
             isSaving = true
             saveError = null
-            val res = onSaveExpense(
-                currentSnapshot.household.id,
-                clientTransactionId,
-                description,
-                amount,
-                payer,
-                activeParticipantIds
-            )
+            val res = if (existingExpense != null) {
+                onEditExpense(
+                    currentSnapshot.household.id,
+                    currentSnapshot.signedInMember.id,
+                    existingExpense.id,
+                    description,
+                    amount,
+                    payer,
+                    effectiveDateIso,
+                    activeParticipantIds
+                ).map { true }
+            } else {
+                onSaveExpense(
+                    currentSnapshot.household.id,
+                    currentSnapshot.signedInMember.id,
+                    clientOperationId,
+                    description,
+                    amount,
+                    payer,
+                    effectiveDateIso,
+                    activeParticipantIds
+                )
+            }
             res.onSuccess {
                 onSaved()
             }.onFailure { err ->
                 saveError = err.message ?: "Could not save expense."
                 isSaving = false
             }
+        }
+    }
+
+    if (showDatePicker) {
+        val initialMillis = runCatching {
+            LocalDate.parse(effectiveDateIso).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }.getOrDefault(System.currentTimeMillis())
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            purchaseDateIso = Instant.ofEpochMilli(millis)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                                .toString()
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 
@@ -167,12 +265,12 @@ fun AddExpenseScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Surface(color = MaterialTheme.colorScheme.background) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = AutoSplitSpacing.ScreenHorizontal, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     IconButton(onClick = onBack) {
                         FaIcon(
@@ -182,10 +280,9 @@ fun AddExpenseScreen(
                             tint = MaterialTheme.colorScheme.onBackground
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Add expense",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = if (existingExpense != null) "Edit expense" else "Add expense",
+                        style = MaterialTheme.typography.headlineLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                 }
@@ -193,10 +290,7 @@ fun AddExpenseScreen(
         },
         bottomBar = {
             if (snapshot != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.background,
-                    tonalElevation = 0.dp
-                ) {
+                Surface(color = MaterialTheme.colorScheme.background) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -208,6 +302,7 @@ fun AddExpenseScreen(
                         SpringButton(
                             onClick = ::submitExpense,
                             enabled = isFormValid,
+                            shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -220,7 +315,11 @@ fun AddExpenseScreen(
                                 .heightIn(min = 52.dp)
                         ) {
                             Text(
-                                text = if (isSaving) "Saving…" else "Save expense",
+                                text = when {
+                                    isSaving -> "Saving…"
+                                    existingExpense != null -> "Save changes"
+                                    else -> "Save expense"
+                                },
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -256,6 +355,26 @@ fun AddExpenseScreen(
                 }
 
                 is LoadState.Ready -> {
+                    val currentSnapshot = ledgerState.data
+                    val selectedPayer = orderedMembers.firstOrNull { it.id == effectivePayerId }
+                    val payerSummaryText = when {
+                        selectedPayer == null -> "You"
+                        selectedPayer.id == currentSnapshot.signedInMember.id -> "You"
+                        else -> selectedPayer.displayName
+                    }
+
+                    val splitSummaryText = when {
+                        activeParticipantIds.isEmpty() -> "Select at least 1 roommate"
+                        activeParticipantIds.size == orderedMembers.size ->
+                            "All ${orderedMembers.size} roommates"
+                        activeParticipantIds.size == 1 -> {
+                            val onlyMember = orderedMembers.firstOrNull { it.id == activeParticipantIds.first() }
+                            if (onlyMember?.id == currentSnapshot.signedInMember.id) "Only you"
+                            else onlyMember?.displayName ?: "1 roommate"
+                        }
+                        else -> "${activeParticipantIds.size} of ${orderedMembers.size} roommates"
+                    }
+
                     Column(
                         modifier = Modifier
                             .widthIn(max = AutoSplitSpacing.MaxContentWidth)
@@ -263,9 +382,9 @@ fun AddExpenseScreen(
                             .verticalScroll(rememberScrollState())
                             .padding(
                                 horizontal = AutoSplitSpacing.ScreenHorizontal,
-                                vertical = 8.dp
+                                vertical = 10.dp
                             ),
-                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         if (saveError != null) {
                             LedgerErrorCard(
@@ -275,130 +394,271 @@ fun AddExpenseScreen(
                             )
                         }
 
-                        OutlinedTextField(
-                            value = description,
-                            onValueChange = { description = it },
-                            label = { Text("Description") },
-                            placeholder = { Text("Groceries, electricity bill, dinner…") },
-                            singleLine = true,
-                            colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Sentences,
-                                imeAction = ImeAction.Next
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        OutlinedTextField(
-                            value = amountInput,
-                            onValueChange = { next ->
-                                val filtered = next.filter { it.isDigit() || it == '.' }
-                                if (filtered.count { it == '.' } <= 1) {
-                                    amountInput = filtered
-                                }
-                            },
-                            label = { Text("Amount (₹)") },
-                            placeholder = { Text("0.00") },
-                            leadingIcon = {
-                                FaIcon(
-                                    icon = FaSolidIcon.INDIAN_RUPEE,
-                                    contentDescription = null,
-                                    size = 15.dp,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            isError = amountHasInvalidFormat,
-                            supportingText = if (amountHasInvalidFormat) {
-                                { Text("Enter a valid rupee amount up to 2 decimals.") }
-                            } else {
-                                null
-                            },
-                            singleLine = true,
-                            colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Done
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "Paid by",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "What was it for?",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                orderedMembers.forEach { member ->
-                                    val isSelected = member.id == effectivePayerId
-                                    MemberSelectionPill(
-                                        member = member,
-                                        isSignedIn = member.id == snapshot?.signedInMember?.id,
-                                        isSelected = isSelected,
-                                        role = Role.RadioButton,
-                                        onClick = { selectedPayerId = member.id }
+                            OutlinedTextField(
+                                value = description,
+                                onValueChange = { description = it },
+                                placeholder = { Text("What was it for?") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = fieldColors,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Sentences,
+                                    imeAction = ImeAction.Next
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Amount (₹)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            OutlinedTextField(
+                                value = amountInput,
+                                onValueChange = { next ->
+                                    val filtered = next.filter { it.isDigit() || it == '.' }
+                                    if (filtered.count { it == '.' } <= 1) {
+                                        amountInput = filtered
+                                    }
+                                },
+                                placeholder = { Text("0.00") },
+                                leadingIcon = {
+                                    FaIcon(
+                                        icon = FaSolidIcon.INDIAN_RUPEE,
+                                        contentDescription = null,
+                                        size = 15.dp,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                },
+                                isError = amountHasInvalidFormat,
+                                supportingText = if (amountHasInvalidFormat) {
+                                    { Text("Enter a valid rupee amount up to 2 decimals.") }
+                                } else {
+                                    null
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = fieldColors,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Done
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        // Purchase date selector (defaults to today in household timezone)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Purchase date",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable(role = Role.Button) { showDatePicker = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = effectiveDateIso,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        FaIcon(
+                                            icon = FaSolidIcon.CHEVRON_DOWN,
+                                            contentDescription = "Change purchase date",
+                                            size = 14.dp,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        // Paid by selector card
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Paid by",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable(role = Role.Button) { payerExpanded = !payerExpanded }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = payerSummaryText,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        FaIcon(
+                                            icon = FaSolidIcon.CHEVRON_DOWN,
+                                            contentDescription = "Choose payer",
+                                            size = 14.dp,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                AnimatedVisibility(visible = payerExpanded) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        orderedMembers.forEach { member ->
+                                            MemberSelectionPill(
+                                                member = member,
+                                                isSignedIn = member.id == currentSnapshot.signedInMember.id,
+                                                isSelected = member.id == effectivePayerId,
+                                                role = Role.RadioButton,
+                                                onClick = {
+                                                    selectedPayerId = member.id
+                                                    payerExpanded = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Split between selector card
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
                                     text = "Split between",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                Text(
-                                    text = "${activeParticipantIds.size} of ${orderedMembers.size} selected",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                orderedMembers.forEach { member ->
-                                    val isIncluded = member.id in activeParticipantIds
-                                    MemberSelectionPill(
-                                        member = member,
-                                        isSignedIn = member.id == snapshot?.signedInMember?.id,
-                                        isSelected = isIncluded,
-                                        role = Role.Checkbox,
-                                        onClick = {
-                                            val current = activeParticipantIds.toMutableList()
-                                            if (isIncluded) {
-                                                current.remove(member.id)
-                                            } else {
-                                                current.add(member.id)
-                                            }
-                                            selectedParticipantIds = current
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable(role = Role.Button) {
+                                            participantsExpanded = !participantsExpanded
                                         }
-                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = splitSummaryText,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = if (activeParticipantIds.isEmpty()) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                        FaIcon(
+                                            icon = FaSolidIcon.CHEVRON_DOWN,
+                                            contentDescription = "Choose roommates to split with",
+                                            size = 14.dp,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
-                            }
-                            if (activeParticipantIds.isEmpty()) {
-                                Text(
-                                    text = "Select at least one roommate who shared this purchase.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
+                                AnimatedVisibility(visible = participantsExpanded) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        orderedMembers.forEach { member ->
+                                            val isIncluded = member.id in activeParticipantIds
+                                            MemberSelectionPill(
+                                                member = member,
+                                                isSignedIn = member.id == currentSnapshot.signedInMember.id,
+                                                isSelected = isIncluded,
+                                                role = Role.Checkbox,
+                                                onClick = {
+                                                    val current = activeParticipantIds.toMutableList()
+                                                    if (isIncluded) {
+                                                        current.remove(member.id)
+                                                    } else {
+                                                        current.add(member.id)
+                                                    }
+                                                    selectedParticipantIds = current
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
-                        SharePreviewCard(
-                            orderedMembers = orderedMembers,
-                            signedInMemberId = snapshot?.signedInMember?.id.orEmpty(),
-                            calculatedShares = calculatedShares
-                        )
+                        if (calculatedShares.isNotEmpty()) {
+                            SharePreviewCard(
+                                orderedMembers = orderedMembers,
+                                signedInMemberId = currentSnapshot.signedInMember.id,
+                                calculatedShares = calculatedShares
+                            )
+                        }
                     }
                 }
             }
@@ -468,7 +728,7 @@ private fun SharePreviewCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -477,44 +737,36 @@ private fun SharePreviewCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Calculated share preview",
-                style = MaterialTheme.typography.titleSmall,
+                text = "Calculated share per person",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
-            if (calculatedShares.isEmpty()) {
-                Text(
-                    text = "Enter an amount and select roommates to preview each share.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                val includedMembers = orderedMembers.filter { calculatedShares.containsKey(it.id) }
-                includedMembers.forEachIndexed { index, member ->
-                    val sharePaise = calculatedShares[member.id] ?: 0L
-                    val name = if (member.id == signedInMemberId) {
-                        "${member.displayName} (You)"
-                    } else {
-                        member.displayName
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = PaiseMath.formatPaiseToRupees(sharePaise),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    if (index < includedMembers.lastIndex) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                    }
+            val includedMembers = orderedMembers.filter { calculatedShares.containsKey(it.id) }
+            includedMembers.forEachIndexed { index, member ->
+                val sharePaise = calculatedShares[member.id] ?: 0L
+                val name = if (member.id == signedInMemberId) {
+                    "${member.displayName} (You)"
+                } else {
+                    member.displayName
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = PaiseMath.formatPaiseToRupees(sharePaise),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                if (index < includedMembers.lastIndex) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 }
             }
         }

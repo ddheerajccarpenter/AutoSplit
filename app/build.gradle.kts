@@ -1,8 +1,43 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+}
+
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+    if (versionPropsFile.exists()) {
+        versionPropsFile.inputStream().use { load(it) }
+    }
+}
+val currentHundredths = (versionProps.getProperty("VERSION_HUNDREDTHS")?.toIntOrNull() ?: 100).coerceAtLeast(100)
+val currentVersionCode = currentHundredths
+val currentVersionName = "${currentHundredths / 100}.${(currentHundredths % 100).toString().padStart(2, '0')}"
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val keystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+
+fun propOrEnv(props: Properties, propKey: String, envKey: String): String {
+    return props.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: ""
+}
+
+val supabaseUrl = propOrEnv(localProps, "SUPABASE_URL", "AUTOSPLIT_SUPABASE_URL")
+val supabaseAnonKey = propOrEnv(localProps, "SUPABASE_ANON_KEY", "AUTOSPLIT_SUPABASE_ANON_KEY")
+val updateManifestUrl = propOrEnv(localProps, "UPDATE_MANIFEST_URL", "AUTOSPLIT_UPDATE_MANIFEST_URL")
+
+base {
+    archivesName.set("AutoSplit-v$currentVersionName")
 }
 
 android {
@@ -13,20 +48,43 @@ android {
         applicationId = "com.autosplit.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = currentVersionCode
+        versionName = currentVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Empty configuration placeholders for backend & Cashfree Payments
-        buildConfigField("String", "API_BASE_URL", "\"\"")
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
+        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$updateManifestUrl\"")
         buildConfigField("String", "CASHFREE_APP_ID", "\"\"")
         buildConfigField("String", "CASHFREE_ENVIRONMENT", "\"\"")
     }
 
+    signingConfigs {
+        create("release") {
+            val storeFilePath = propOrEnv(keystoreProps, "storeFile", "AUTOSPLIT_STORE_FILE")
+            if (storeFilePath.isNotBlank()) {
+                storeFile = file(storeFilePath)
+                storePassword = propOrEnv(keystoreProps, "storePassword", "AUTOSPLIT_STORE_PASSWORD")
+                keyAlias = propOrEnv(keystoreProps, "keyAlias", "AUTOSPLIT_KEY_ALIAS")
+                keyPassword = propOrEnv(keystoreProps, "keyPassword", "AUTOSPLIT_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            resValue("string", "app_name", "Auto Split (Debug)")
+            buildConfigField("boolean", "IS_DEBUG_BUILD", "true")
+        }
         release {
+            resValue("string", "app_name", "Auto Split")
+            buildConfigField("boolean", "IS_DEBUG_BUILD", "false")
             isMinifyEnabled = false
+            val releaseConfig = signingConfigs.getByName("release")
+            if (releaseConfig.storeFile != null) {
+                signingConfig = releaseConfig
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

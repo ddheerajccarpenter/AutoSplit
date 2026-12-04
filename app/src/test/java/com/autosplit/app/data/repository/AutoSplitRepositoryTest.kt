@@ -5,33 +5,62 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.autosplit.app.data.local.db.AutoSplitDatabase
 import com.autosplit.app.data.local.prefs.SessionPreferences
-import com.autosplit.app.data.remote.CashfreeOrderSession
-import com.autosplit.app.data.remote.CashfreePaymentGateway
+import com.autosplit.app.data.reminders.RentReminderPolicy
+import com.autosplit.app.data.remote.AuthRemoteGateway
+import com.autosplit.app.data.remote.AuthenticatedAccount
+import com.autosplit.app.data.remote.HttpResponseData
+import com.autosplit.app.data.remote.HttpTransport
+import com.autosplit.app.data.remote.LedgerRemoteGateway
+import com.autosplit.app.data.remote.RemoteFailureReason
 import com.autosplit.app.data.remote.RemoteResult
-import com.autosplit.app.data.remote.UnconfiguredAuthRemoteGateway
-import com.autosplit.app.data.remote.UnconfiguredLedgerRemoteGateway
+import com.autosplit.app.data.remote.UnconfiguredCashfreePaymentGateway
+import com.autosplit.app.data.update.AppUpdateManager
 import com.autosplit.app.domain.LedgerCalculator
+import com.autosplit.app.domain.model.ExpenseRecord
+import com.autosplit.app.domain.model.HouseholdConfig
 import com.autosplit.app.domain.model.HouseholdDefaults
+import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.LoadState
+import com.autosplit.app.domain.model.Member
+import com.autosplit.app.domain.model.MonthlyRentStatus
+import com.autosplit.app.domain.model.RentPaymentStatus
 import com.autosplit.app.domain.model.RepaymentConfirmationStatus
+import com.autosplit.app.domain.model.RepaymentRecord
 import com.autosplit.app.domain.model.SyncStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 @RunWith(RobolectricTestRunner::class)
 class AutoSplitRepositoryTest {
 
     private lateinit var db: AutoSplitDatabase
-    private lateinit var repository: AutoSplitRepository
-    private var syncScheduledCount = 0
+    private lateinit var prefs: SessionPreferences
+    private var online = false
+    private val pushedExpenseOps = mutableListOf<String>()
+    private val confirmedSettlements = mutableListOf<String>()
+    private val canceledRentMonths = mutableListOf<String>()
+    private var triggerEditConflict = false
+
+    private val members = listOf(
+        Member("user-a", "hh-1", "Member A", "a@test", 0, isSignedInUser = true, upiId = "a@okicici"),
+        Member("user-b", "hh-1", "Member B", "b@test", 1, isSignedInUser = false, upiId = "b@okicici"),
+        Member("user-c", "hh-1", "Member C", "c@test", 2, isSignedInUser = false)
+    )
+
+    private val household = HouseholdConfig(id = "hh-1", name = "Room 101")
 
     @Before
     fun setUp() {
@@ -39,33 +68,12 @@ class AutoSplitRepositoryTest {
         db = Room.inMemoryDatabaseBuilder(context, AutoSplitDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        syncScheduledCount = 0
-
-        val fakeCashfree = object : CashfreePaymentGateway {
-            override val isConfigured: Boolean = true
-            override suspend fun createPaymentOrder(
-                householdId: String,
-                fromMemberId: String,
-                toMemberId: String,
-                amountPaise: Long,
-                clientTransactionId: String
-            ): RemoteResult<CashfreeOrderSession> {
-                return RemoteResult.Success(CashfreeOrderSession("cf_order_123", "session_abc"))
-            }
-
-            override suspend fun verifyPaymentStatus(orderId: String): RemoteResult<RepaymentConfirmationStatus> {
-                return RemoteResult.Success(RepaymentConfirmationStatus.PENDING_VERIFICATION)
-            }
-        }
-
-        repository = AutoSplitRepository(
-            dao = db.autoSplitDao(),
-            sessionPreferences = SessionPreferences(context),
-            authRemoteGateway = UnconfiguredAuthRemoteGateway(),
-            ledgerRemoteGateway = UnconfiguredLedgerRemoteGateway(),
-            cashfreePaymentGateway = fakeCashfree,
-            scheduleBackgroundSync = { syncScheduledCount++ }
-        )
+        prefs = SessionPreferences(context)
+        online = false
+        triggerEditConflict = false
+        pushedExpenseOps.clear()
+        confirmedSettlements.clear()
+        canceledRentMonths.clear()
     }
 
     @After
@@ -73,105 +81,312 @@ class AutoSplitRepositoryTest {
         db.close()
     }
 
+    private fun buildRepo(
+        expensesOnServer: MutableList<ExpenseRecord> = mutableListOf(),
+        repaymentsOnServer: MutableList<RepaymentRecord> = mutableListOf()
+    ): AutoSplitRepository {
+        val fakeAuth = object : AuthRemoteGateway {
+            override val isConfigured: Boolean = true
+            override suspend fun signInWithEmail(email: String, password: String): RemoteResult<AuthenticatedAccount> {
+                val userId = when (email) {
+                    "a@test" -> "user-a"
+                    "b@test" -> "user-b"
+                    else -> return RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, "Invalid login")
+                }
+                return RemoteResult.Success(AuthenticatedAccount(userId, "hh-1", email, "token-$userId", "ref-$userId"))
+            }
+
+            override suspend fun recoverPassword(email: String) = RemoteResult.Success(Unit)
+            override suspend fun changePassword(accessToken: String, newPassword: String) = RemoteResult.Success(Unit)
+            override suspend fun claimInviteAndResolveHousehold(accessToken: String, userId: String, inviteCode: String) =
+                RemoteResult.Success("hh-1")
+            override suspend fun refreshSession(refreshToken: String) =
+                RemoteResult.Failure(RemoteFailureReason.UNAUTHORIZED, "Expired")
+        }
+
+        val fakeLedger = object : LedgerRemoteGateway {
+            override val isConfigured: Boolean = true
+            override suspend fun fetchHouseholdLedger(
+                accessToken: String,
+                userId: String,
+                householdId: String
+            ): RemoteResult<HouseholdLedgerSnapshot> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                val rent = MonthlyRentStatus(
+                    householdId = householdId,
+                    memberId = userId,
+                    yearMonth = "2026-12",
+                    status = RentPaymentStatus.UNPAID,
+                    amountPaise = HouseholdDefaults.MONTHLY_RENT_PER_PERSON_PAISE
+                )
+                return RemoteResult.Success(
+                    HouseholdLedgerSnapshot(
+                        household = household,
+                        members = members.map { it.copy(isSignedInUser = it.id == userId) },
+                        signedInMember = members.first { it.id == userId }.copy(isSignedInUser = true),
+                        expenses = expensesOnServer.toList(),
+                        repayments = repaymentsOnServer.toList(),
+                        currentMonthRentStatus = rent
+                    )
+                )
+            }
+
+            override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<Unit> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                if (expensesOnServer.none { it.clientOperationId == expense.clientOperationId }) {
+                    expensesOnServer.add(expense.copy(syncStatus = SyncStatus.SYNCED))
+                    pushedExpenseOps.add("$accessToken:${expense.clientOperationId}")
+                }
+                return RemoteResult.Success(Unit)
+            }
+
+            override suspend fun editExpenseAtomic(
+                accessToken: String,
+                expense: ExpenseRecord,
+                expectedVersion: Int
+            ): RemoteResult<Int> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                if (triggerEditConflict) {
+                    return RemoteResult.Failure(RemoteFailureReason.CONFLICT, "CONFLICT: Modified by another device")
+                }
+                return RemoteResult.Success(expectedVersion + 1)
+            }
+
+            override suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord): RemoteResult<Unit> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                if (repaymentsOnServer.none { it.clientOperationId == repayment.clientOperationId }) {
+                    repaymentsOnServer.add(repayment.copy(syncStatus = SyncStatus.SYNCED))
+                }
+                return RemoteResult.Success(Unit)
+            }
+
+            override suspend fun confirmSettlementAtomic(
+                accessToken: String,
+                settlementId: String,
+                received: Boolean
+            ): RemoteResult<RepaymentConfirmationStatus> {
+                if (!online) return RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+                val status = if (received) RepaymentConfirmationStatus.CONFIRMED else RepaymentConfirmationStatus.NOT_RECEIVED
+                confirmedSettlements.add(settlementId)
+                return RemoteResult.Success(status)
+            }
+
+            override suspend fun upsertRentStatus(accessToken: String, rentStatus: MonthlyRentStatus) =
+                if (online) RemoteResult.Success(Unit) else RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+
+            override suspend fun upsertPaymentDetails(
+                accessToken: String,
+                userId: String,
+                householdId: String,
+                upiId: String?,
+                qrStoragePath: String?
+            ) = if (online) RemoteResult.Success(Unit) else RemoteResult.Failure(RemoteFailureReason.OFFLINE, "Offline")
+        }
+
+        return AutoSplitRepository(
+            dao = db.autoSplitDao(),
+            sessionPreferences = prefs,
+            authRemoteGateway = fakeAuth,
+            ledgerRemoteGateway = fakeLedger,
+            cashfreePaymentGateway = UnconfiguredCashfreePaymentGateway(),
+            scheduleBackgroundSync = {},
+            onRentPaidHook = { _, memberId, ym -> canceledRentMonths.add("$memberId:$ym") }
+        )
+    }
+
     @Test
-    fun acceptanceFlow_newHouseholdRentEmptyLedgerPurchaseAndRepayment() = runTest {
-        val session = repository.createHousehold(
-            householdName = "Flat 4B",
-            signedInName = "Aarav",
-            signedInContact = "",
-            roommateTwoName = "Bhavya",
-            roommateTwoContact = "",
-            roommateThreeName = "Chirag",
-            roommateThreeContact = ""
+    fun offlineExpense_survivesAccountSwitch_andSyncsUnderOriginalIdentityOnly() = runTest {
+        val serverExpenses = mutableListOf<ExpenseRecord>()
+        val repo = buildRepo(expensesOnServer = serverExpenses)
+
+        // Sign in as A while online to cache household
+        online = true
+        assertTrue(repo.signInWithEmail("a@test", "pw") is RemoteResult.Success)
+
+        // Go offline and save a ₹15 3-way purchase
+        online = false
+        repo.saveExpense(
+            householdId = "hh-1",
+            signedInMemberId = "user-a",
+            clientOperationId = "op-offline-1",
+            description = "Bread",
+            amountPaise = 1_500L,
+            payerId = "user-a",
+            purchaseDateIso = "2026-12-04",
+            orderedParticipantIds = listOf("user-a", "user-b", "user-c")
         ).getOrThrow()
 
-        val initial = repository.observeLedger(
-            session.householdId!!,
-            session.signedInMemberId!!
-        ).first { it is LoadState.Ready } as LoadState.Ready
+        // Sign out A, reconnect, sign in as B -> B must NOT push or see A's private pending queue
+        repo.signOut()
+        online = true
+        assertTrue(repo.signInWithEmail("b@test", "pw") is RemoteResult.Success)
+        assertTrue(pushedExpenseOps.isEmpty())
 
-        assertEquals(HouseholdDefaults.MONTHLY_RENT_PER_PERSON_PAISE, initial.data.household.monthlyRentPerPersonPaise)
-        assertEquals(HouseholdDefaults.MONTHLY_RENT_TOTAL_PAISE, initial.data.household.monthlyRentTotalPaise)
-        assertTrue(initial.data.expenses.isEmpty())
-        assertTrue(initial.data.repayments.isEmpty())
+        // Sign back in as A and sync -> A's queued op runs strictly under token-user-a, once
+        repo.signOut()
+        assertTrue(repo.signInWithEmail("a@test", "pw") is RemoteResult.Success)
+        repo.processQueueForUser("user-a")
+        repo.processQueueForUser("user-a") // retry must remain idempotent
+        assertEquals(1, serverExpenses.size)
+        assertEquals(listOf("token-user-a:op-offline-1"), pushedExpenseOps)
+    }
 
-        val roommate2 = initial.data.members[1]
-        val participantIds = initial.data.members.map { it.id }
+    @Test
+    fun settlementAuthorization_onlyRecipientCanConfirm_andDoubleConfirmIsIdempotent() = runTest {
+        val repo = buildRepo()
+        val session = repo.createLocalHousehold("Room", "A", "", "B", "", "C", "").getOrThrow()
+        val snap = (repo.observeLedger(session.householdId!!, session.signedInMemberId!!)
+            .first { it is LoadState.Ready } as LoadState.Ready).data
 
-        // Save purchase idempotently; second call with same clientTransactionId must be ignored
-        val firstSave = repository.saveExpense(
-            householdId = session.householdId!!,
-            clientTransactionId = "idemp-exp-1",
-            description = "Electricity",
-            amountPaise = 30_000L,
-            payerId = roommate2.id,
-            orderedParticipantIds = participantIds
+        val bId = snap.members[1].id
+        val cId = snap.members[2].id
+        val aId = snap.signedInMember.id
+
+        // B pays ₹15 split equally among A, B, C -> A owes B ₹5
+        repo.saveExpense(
+            householdId = snap.household.id,
+            signedInMemberId = aId,
+            clientOperationId = "exp-op",
+            description = "Snacks",
+            amountPaise = 1_500L,
+            payerId = bId,
+            purchaseDateIso = "2026-12-04",
+            orderedParticipantIds = listOf(aId, bId, cId)
         ).getOrThrow()
-        val duplicateSave = repository.saveExpense(
-            householdId = session.householdId!!,
-            clientTransactionId = "idemp-exp-1",
-            description = "Electricity",
-            amountPaise = 30_000L,
-            payerId = roommate2.id,
-            orderedParticipantIds = participantIds
+
+        // A reports paying B ₹5 -> AWAITING_CONFIRMATION
+        repo.reportUpiSettlementPaid(
+            householdId = snap.household.id,
+            signedInMemberId = aId,
+            clientOperationId = "rep-op-1",
+            toMemberId = bId,
+            amountPaise = 500L,
+            externalReference = null
         ).getOrThrow()
 
-        assertTrue(firstSave)
-        assertFalse(duplicateSave)
+        val afterReport = (repo.observeLedger(snap.household.id, aId)
+            .first { it is LoadState.Ready && it.data.repayments.size == 1 } as LoadState.Ready).data
+        val repId = afterReport.repayments.first().id
 
-        val afterExpense = repository.observeLedger(
-            session.householdId!!,
-            session.signedInMemberId!!
-        ).first { it is LoadState.Ready && it.data.expenses.size == 1 } as LoadState.Ready
+        // Sender (A) attempting to confirm their own outgoing payment MUST fail
+        val selfConfirm = repo.confirmSettlementReceipt(snap.household.id, aId, repId, true)
+        assertTrue(selfConfirm.isFailure)
+        assertTrue(selfConfirm.exceptionOrNull() is SecurityException)
 
-        assertEquals(1, afterExpense.data.expenses.size)
-        assertEquals(SyncStatus.WAITING_TO_SYNC, afterExpense.data.expenses.first().syncStatus)
-        assertEquals(1, syncScheduledCount)
-
-        // Initiating Cashfree order stores PENDING_VERIFICATION and does NOT reduce balance
-        val cfOrder = repository.startCashfreeSettlement(
-            householdId = session.householdId!!,
-            clientTransactionId = "idemp-cf-1",
-            fromMemberId = session.signedInMemberId!!,
-            toMemberId = roommate2.id,
-            amountPaise = 10_000L
+        // Balance remains ₹5 while AWAITING_CONFIRMATION
+        val pendingBal = LedgerCalculator.computeBalances(
+            afterReport.members, aId, afterReport.expenses, afterReport.repayments
         )
-        assertTrue(cfOrder is RemoteResult.Success)
+        assertEquals(500L, pendingBal.youOwe.single().amountPaise)
+    }
 
-        val afterCfInit = repository.observeLedger(
-            session.householdId!!,
-            session.signedInMemberId!!
-        ).first { it is LoadState.Ready && it.data.repayments.size == 1 } as LoadState.Ready
+    @Test
+    fun editExpense_recordsHistoryAndSurfacesConcurrencyConflict() = runTest {
+        val repo = buildRepo()
+        online = true
+        assertTrue(repo.signInWithEmail("a@test", "pw") is RemoteResult.Success)
 
-        val balancesWhilePending = LedgerCalculator.computeBalances(
-            members = afterCfInit.data.members,
-            signedInMemberId = session.signedInMemberId!!,
-            expenses = afterCfInit.data.expenses,
-            repayments = afterCfInit.data.repayments
-        )
-        assertEquals(10_000L, balancesWhilePending.youOwe.first().amountPaise)
-
-        // Confirmed direct repayment reduces balance to zero while preserving Room spending
-        repository.recordConfirmedDirectRepayment(
-            householdId = session.householdId!!,
-            clientTransactionId = "idemp-rep-1",
-            fromMemberId = session.signedInMemberId!!,
-            toMemberId = roommate2.id,
-            amountPaise = 10_000L
+        repo.saveExpense(
+            householdId = "hh-1",
+            signedInMemberId = "user-a",
+            clientOperationId = "exp-edit-1",
+            description = "Water",
+            amountPaise = 3_000L,
+            payerId = "user-a",
+            purchaseDateIso = "2026-12-04",
+            orderedParticipantIds = listOf("user-a", "user-b", "user-c")
         ).getOrThrow()
 
-        val afterRepayment = repository.observeLedger(
-            session.householdId!!,
-            session.signedInMemberId!!
-        ).first { it is LoadState.Ready && it.data.repayments.size == 2 } as LoadState.Ready
+        val initial = (repo.observeLedger("hh-1", "user-a")
+            .first { it is LoadState.Ready && it.data.expenses.size == 1 } as LoadState.Ready).data
+        val expId = initial.expenses.first().id
 
-        val settledBalances = LedgerCalculator.computeBalances(
-            members = afterRepayment.data.members,
-            signedInMemberId = session.signedInMemberId!!,
-            expenses = afterRepayment.data.expenses,
-            repayments = afterRepayment.data.repayments
+        // Trigger remote version conflict on edit
+        triggerEditConflict = true
+        repo.editExpense(
+            householdId = "hh-1",
+            signedInMemberId = "user-a",
+            expenseId = expId,
+            newDescription = "Mineral Water",
+            newAmountPaise = 4_500L,
+            newPayerId = "user-a",
+            newPurchaseDateIso = "2026-12-04",
+            orderedParticipantIds = listOf("user-a", "user-b", "user-c")
+        ).getOrThrow()
+
+        val afterConflict = (repo.observeLedger("hh-1", "user-a")
+            .first { it is LoadState.Ready && it.data.expenses.first().conflictInfo != null } as LoadState.Ready).data
+        val editedExp = afterConflict.expenses.first()
+        assertEquals(1, editedExp.editHistory.size)
+        assertEquals("Water", editedExp.editHistory.first().previousDescription)
+        assertEquals("Mineral Water", editedExp.conflictInfo?.localDescription)
+    }
+
+    @Test
+    fun rentReminders_markPaidStopsRemainingAndNeverReplaysAfterFifth() = runTest {
+        val repo = buildRepo()
+        val session = repo.createLocalHousehold("Room", "A", "", "B", "", "C", "").getOrThrow()
+        val aId = session.signedInMemberId!!
+        val hId = session.householdId!!
+
+        val dec2 = LocalDate.of(2026, 12, 2)
+        val dec6 = LocalDate.of(2026, 12, 6)
+        val unpaid = MonthlyRentStatus(hId, aId, "2026-12", RentPaymentStatus.UNPAID, 550_000L)
+        assertTrue(RentReminderPolicy.isEligibleInAppPopup(unpaid, dec2))
+        assertFalse(RentReminderPolicy.isEligibleInAppPopup(unpaid, dec6))
+
+        // On Dec 2 at 08:00 IST, 2nd's popup works and future reminders on 3rd and 5th are scheduled
+        val dec2Morning = ZonedDateTime.of(2026, 12, 2, 8, 0, 0, 0, ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli()
+        assertEquals(listOf(3, 5), RentReminderPolicy.upcomingReminderDelaysMillis(dec2Morning).map { it.first })
+
+        // On Dec 6 (after 5th), upcoming reminders roll to NEXT month (Jan 1, 3, 5) — never replaying Dec backlog
+        val dec6Morning = ZonedDateTime.of(2026, 12, 6, 8, 0, 0, 0, ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli()
+        assertEquals(listOf(1, 3, 5), RentReminderPolicy.upcomingReminderDelaysMillis(dec6Morning).map { it.first })
+
+        // Marking rent paid cancels Dec reminders and leaves spending & balances untouched
+        repo.markMyRentPaid(hId, aId, "2026-12", 550_000L).getOrThrow()
+        assertEquals(listOf("$aId:2026-12"), canceledRentMonths)
+
+        val snap = (repo.observeLedger(hId, aId)
+            .first { it is LoadState.Ready && it.data.currentMonthRentStatus.status == RentPaymentStatus.PAID } as LoadState.Ready).data
+        assertTrue(snap.expenses.isEmpty())
+        assertTrue(snap.repayments.isEmpty())
+    }
+
+    @Test
+    fun appUpdateManager_validatesHttpsAndVersionCode() = runTest {
+        val mockTransport = object : HttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                headers: Map<String, String>,
+                body: String?
+            ): HttpResponseData {
+                return HttpResponseData(
+                    200,
+                    """{"versionCode":150,"versionName":"1.50","releaseNotes":"Sync fixes","apkUrl":"https://updates.example/AutoSplit-v1.50.apk","sha256":"abc123"}"""
+                )
+            }
+        }
+        val manager = AppUpdateManager(
+            manifestUrl = "https://updates.example/manifest.json",
+            currentVersionCode = 120,
+            transport = mockTransport
         )
-        assertTrue(settledBalances.isEmpty)
-        assertEquals(30_000L, afterRepayment.data.expenses.sumOf { it.amountPaise })
+        val res = manager.checkForUpdate()
+        assertTrue(res is RemoteResult.Success)
+        val info = (res as RemoteResult.Success).value
+        assertEquals("1.50", info?.versionName)
+
+        // Non-HTTPS URL must be rejected
+        val insecure = AppUpdateManager(manifestUrl = "http://updates.example/manifest.json", currentVersionCode = 120)
+        assertTrue(insecure.checkForUpdate() is RemoteResult.Failure)
+        assertNull(
+            (AppUpdateManager(
+                manifestUrl = "https://updates.example/manifest.json",
+                currentVersionCode = 200,
+                transport = mockTransport
+            ).checkForUpdate() as RemoteResult.Success).value
+        )
     }
 }

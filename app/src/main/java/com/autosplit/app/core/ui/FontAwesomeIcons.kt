@@ -14,10 +14,13 @@ import com.autosplit.app.R
 
 enum class FaSolidIcon(@param:DrawableRes val resId: Int) {
     HOUSE(R.drawable.ic_fa_house),
+    CHART_SIMPLE(R.drawable.ic_fa_chart_simple),
     RECEIPT(R.drawable.ic_fa_receipt),
     SCALE_BALANCED(R.drawable.ic_fa_scale_balanced),
     PLUS(R.drawable.ic_fa_plus),
     ARROW_LEFT(R.drawable.ic_fa_arrow_left),
+    ARROW_RIGHT(R.drawable.ic_fa_arrow_right),
+    CHEVRON_DOWN(R.drawable.ic_fa_chevron_down),
     CHECK(R.drawable.ic_fa_check),
     CLOCK(R.drawable.ic_fa_clock),
     ROTATE_RIGHT(R.drawable.ic_fa_rotate_right),

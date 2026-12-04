@@ -4,20 +4,25 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 
-// Warm off-white, charcoal, and muted sage palette
-internal val WarmOffWhite = Color(0xFFFAF7F2)
-internal val WarmSurfaceLow = Color(0xFFF3EDE3)
-internal val WarmSurfaceContainer = Color(0xFFEBE4D8)
-internal val WarmSurfaceHigh = Color(0xFFE3DBCD)
-internal val WarmSurfaceHighest = Color(0xFFDBD2C2)
+// Warm off-white, charcoal, and muted sage palette aligned with wireframe
+internal val WarmOffWhite = Color(0xFFFAF8F4)
+internal val WarmSurfaceLow = Color(0xFFF1EEE8)
+internal val WarmSurfaceContainer = Color(0xFFEAE6DE)
+internal val WarmSurfaceHigh = Color(0xFFE1DDD4)
+internal val WarmSurfaceHighest = Color(0xFFD7D2C8)
 internal val SolidPaperWhite = Color(0xFFFFFFFF)
 
-internal val CharcoalInk = Color(0xFF1D221F)
-internal val CharcoalMuted = Color(0xFF525954)
+internal val CharcoalInk = Color(0xFF1A201D)
+internal val CharcoalMuted = Color(0xFF555D58)
 
-internal val MutedSage = Color(0xFF4A6650)
-internal val SageContainer = Color(0xFFD8E4D9)
-internal val OnSageContainer = Color(0xFF18291B)
+// Deep charcoal hero surface for Room spending & My share
+val HeroCharcoalSurface = Color(0xFF262F2A)
+val OnHeroCharcoal = Color(0xFFFFFFFF)
+val OnHeroCharcoalMuted = Color(0xFFD0D6D2)
+
+internal val MutedSage = Color(0xFF4C6752)
+internal val SageContainer = Color(0xFFC5D5C6)
+internal val OnSageContainer = Color(0xFF162419)
 
 internal val WarmBronze = Color(0xFF6B5B45)
 internal val WarmBronzeContainer = Color(0xFFEEE3D3)

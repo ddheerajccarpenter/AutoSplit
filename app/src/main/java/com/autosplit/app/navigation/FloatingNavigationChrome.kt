@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,7 +43,7 @@ enum class TopLevelDestination(
     val icon: FaSolidIcon
 ) {
     HOME("home", "Home", FaSolidIcon.HOUSE),
-    ACTIVITY("activity", "Activity", FaSolidIcon.RECEIPT),
+    ACTIVITY("activity", "Activity", FaSolidIcon.CHART_SIMPLE),
     BALANCES("balances", "Balances", FaSolidIcon.SCALE_BALANCED)
 }
 
@@ -156,8 +155,8 @@ fun FloatingAddExpenseButton(
     )
 
     LiquidGlassSurface(
-        shape = CircleShape,
-        shadowElevation = 14.dp,
+        shape = RoundedCornerShape(18.dp),
+        shadowElevation = 12.dp,
         highlightShiftProgress = pressState.highlightShiftProgress,
         modifier = modifier
             .size(AutoSplitSpacing.FabSize)
@@ -166,7 +165,7 @@ fun FloatingAddExpenseButton(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f))
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -180,7 +179,7 @@ fun FloatingAddExpenseButton(
                 icon = FaSolidIcon.PLUS,
                 contentDescription = "Add expense",
                 size = 20.dp,
-                tint = MaterialTheme.colorScheme.primary
+                tint = MaterialTheme.colorScheme.onPrimaryContainer
             )
         }
     }

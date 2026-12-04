@@ -18,7 +18,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             AutoSplitTheme {
                 val autoSplitViewModel: AutoSplitViewModel = viewModel(
-                    factory = AutoSplitViewModel.Factory(app.repository)
+                    factory = AutoSplitViewModel.Factory(
+                        repository = app.repository,
+                        appUpdateManager = app.appUpdateManager
+                    )
                 )
                 AutoSplitAppRoot(
                     repository = app.repository,

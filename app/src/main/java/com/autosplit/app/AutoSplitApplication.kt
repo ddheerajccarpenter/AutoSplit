@@ -4,14 +4,13 @@ import android.app.Application
 import androidx.room.Room
 import com.autosplit.app.data.local.db.AutoSplitDatabase
 import com.autosplit.app.data.local.prefs.SessionPreferences
-import com.autosplit.app.data.remote.AuthRemoteGateway
+import com.autosplit.app.data.reminders.RentReminderManager
 import com.autosplit.app.data.remote.CashfreePaymentGateway
-import com.autosplit.app.data.remote.LedgerRemoteGateway
-import com.autosplit.app.data.remote.UnconfiguredAuthRemoteGateway
+import com.autosplit.app.data.remote.SupabaseRemoteClient
 import com.autosplit.app.data.remote.UnconfiguredCashfreePaymentGateway
-import com.autosplit.app.data.remote.UnconfiguredLedgerRemoteGateway
 import com.autosplit.app.data.repository.AutoSplitRepository
 import com.autosplit.app.data.sync.SyncWorker
+import com.autosplit.app.data.update.AppUpdateManager
 
 class AutoSplitApplication : Application() {
 
@@ -21,13 +20,13 @@ class AutoSplitApplication : Application() {
     lateinit var sessionPreferences: SessionPreferences
         private set
 
-    lateinit var authRemoteGateway: AuthRemoteGateway
-        private set
-
-    lateinit var ledgerRemoteGateway: LedgerRemoteGateway
+    lateinit var supabaseClient: SupabaseRemoteClient
         private set
 
     lateinit var cashfreePaymentGateway: CashfreePaymentGateway
+        private set
+
+    lateinit var appUpdateManager: AppUpdateManager
         private set
 
     lateinit var repository: AutoSplitRepository
@@ -39,20 +38,28 @@ class AutoSplitApplication : Application() {
             applicationContext,
             AutoSplitDatabase::class.java,
             "autosplit.db"
-        ).build()
+        )
+            .addMigrations(AutoSplitDatabase.MIGRATION_1_2)
+            .build()
 
         sessionPreferences = SessionPreferences(applicationContext)
-        authRemoteGateway = UnconfiguredAuthRemoteGateway()
-        ledgerRemoteGateway = UnconfiguredLedgerRemoteGateway()
+        supabaseClient = SupabaseRemoteClient()
         cashfreePaymentGateway = UnconfiguredCashfreePaymentGateway()
+        appUpdateManager = AppUpdateManager()
 
         repository = AutoSplitRepository(
             dao = database.autoSplitDao(),
             sessionPreferences = sessionPreferences,
-            authRemoteGateway = authRemoteGateway,
-            ledgerRemoteGateway = ledgerRemoteGateway,
+            authRemoteGateway = supabaseClient,
+            ledgerRemoteGateway = supabaseClient,
             cashfreePaymentGateway = cashfreePaymentGateway,
-            scheduleBackgroundSync = { SyncWorker.enqueue(applicationContext) }
+            scheduleBackgroundSync = { SyncWorker.enqueue(applicationContext) },
+            onRentPaidHook = { _, memberId, yearMonth ->
+                RentReminderManager.cancelMonthReminders(applicationContext, memberId, yearMonth)
+            },
+            onRentUnpaidHook = { _, memberId, timezone ->
+                RentReminderManager.scheduleUpcomingReminders(applicationContext, memberId, timezone)
+            }
         )
     }
 }

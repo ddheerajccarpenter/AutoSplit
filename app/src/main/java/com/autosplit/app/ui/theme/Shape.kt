@@ -21,6 +21,6 @@ object AutoSplitSpacing {
     val MaxContentWidth = 640.dp
     val FloatingBarHeight = 68.dp
     val FloatingBarBottomMargin = 14.dp
-    val FabSize = 58.dp
-    val ListBottomClearance = 168.dp
+    val FabSize = 56.dp
+    val ListBottomClearance = 172.dp
 }

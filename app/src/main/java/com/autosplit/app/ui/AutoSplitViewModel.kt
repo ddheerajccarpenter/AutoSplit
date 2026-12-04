@@ -1,5 +1,6 @@
 package com.autosplit.app.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -8,14 +9,20 @@ import com.autosplit.app.data.local.prefs.SessionState
 import com.autosplit.app.data.remote.RemoteResult
 import com.autosplit.app.data.repository.AutoSplitRepository
 import com.autosplit.app.data.repository.SyncBannerState
+import com.autosplit.app.data.update.AppUpdateManager
 import com.autosplit.app.domain.LedgerCalculator
 import com.autosplit.app.domain.model.ActivityEntry
+import com.autosplit.app.domain.model.AppUpdateInfo
 import com.autosplit.app.domain.model.BalanceSummary
+import com.autosplit.app.domain.model.CounterpartyBalanceDetail
+import com.autosplit.app.domain.model.ExpenseRecord
 import com.autosplit.app.domain.model.HouseholdConfig
 import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
+import com.autosplit.app.domain.model.MonthlyRentStatus
 import com.autosplit.app.domain.model.PeriodOverview
+import com.autosplit.app.domain.model.RepaymentRecord
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -32,10 +39,13 @@ data class HomeUiData(
     val household: HouseholdConfig,
     val signedInMember: Member,
     val membersById: Map<String, Member>,
-    val overview: PeriodOverview
+    val overview: PeriodOverview,
+    val currentMonthRentStatus: MonthlyRentStatus,
+    val pendingOperationsCount: Int
 )
 
 data class ActivityUiData(
+    val householdId: String,
     val signedInMemberId: String,
     val membersById: Map<String, Member>,
     val entries: List<ActivityEntry>
@@ -44,11 +54,24 @@ data class ActivityUiData(
 data class BalancesUiData(
     val householdId: String,
     val signedInMember: Member,
-    val summary: BalanceSummary
+    val membersById: Map<String, Member>,
+    val summary: BalanceSummary,
+    val expenses: List<ExpenseRecord>,
+    val repayments: List<RepaymentRecord>
 )
 
+sealed interface UpdateCheckUiState {
+    data object Idle : UpdateCheckUiState
+    data object Checking : UpdateCheckUiState
+    data object UpToDate : UpdateCheckUiState
+    data class Available(val info: AppUpdateInfo) : UpdateCheckUiState
+    data class Downloading(val info: AppUpdateInfo) : UpdateCheckUiState
+    data class Error(val message: String) : UpdateCheckUiState
+}
+
 class AutoSplitViewModel(
-    private val repository: AutoSplitRepository
+    private val repository: AutoSplitRepository,
+    private val appUpdateManager: AppUpdateManager
 ) : ViewModel() {
 
     val sessionState: StateFlow<SessionState?> = repository.sessionFlow
@@ -61,6 +84,12 @@ class AutoSplitViewModel(
 
     private val _selectedPeriod = MutableStateFlow(SpendingPeriod.MONTH)
     val selectedPeriod: StateFlow<SpendingPeriod> = _selectedPeriod.asStateFlow()
+
+    private val _periodOffset = MutableStateFlow(0)
+    val periodOffset: StateFlow<Int> = _periodOffset.asStateFlow()
+
+    private val _updateCheckState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
+    val updateCheckState: StateFlow<UpdateCheckUiState> = _updateCheckState.asStateFlow()
 
     val syncBannerState: StateFlow<SyncBannerState> = repository.syncBannerState
 
@@ -83,8 +112,9 @@ class AutoSplitViewModel(
 
     val homeState: StateFlow<LoadState<HomeUiData>> = combine(
         ledgerState,
-        selectedPeriod
-    ) { ledger, period ->
+        selectedPeriod,
+        periodOffset
+    ) { ledger, period, offset ->
         when (ledger) {
             is LoadState.Loading -> LoadState.Loading
             is LoadState.Error -> LoadState.Error(ledger.message)
@@ -93,14 +123,18 @@ class AutoSplitViewModel(
                 val overview = LedgerCalculator.computePeriodOverview(
                     expenses = snap.expenses,
                     signedInMemberId = snap.signedInMember.id,
-                    period = period
+                    period = period,
+                    periodOffset = offset,
+                    timezoneId = snap.household.timezone
                 )
                 LoadState.Ready(
                     HomeUiData(
                         household = snap.household,
                         signedInMember = snap.signedInMember,
                         membersById = snap.members.associateBy { it.id },
-                        overview = overview
+                        overview = overview,
+                        currentMonthRentStatus = snap.currentMonthRentStatus,
+                        pendingOperationsCount = snap.pendingOperationsCount
                     )
                 )
             }
@@ -119,6 +153,7 @@ class AutoSplitViewModel(
                 val snap = ledger.data
                 LoadState.Ready(
                     ActivityUiData(
+                        householdId = snap.household.id,
                         signedInMemberId = snap.signedInMember.id,
                         membersById = snap.members.associateBy { it.id },
                         entries = LedgerCalculator.computeActivity(snap.expenses, snap.repayments)
@@ -148,7 +183,10 @@ class AutoSplitViewModel(
                     BalancesUiData(
                         householdId = snap.household.id,
                         signedInMember = snap.signedInMember,
-                        summary = summary
+                        membersById = snap.members.associateBy { it.id },
+                        summary = summary,
+                        expenses = snap.expenses,
+                        repayments = snap.repayments
                     )
                 )
             }
@@ -161,6 +199,12 @@ class AutoSplitViewModel(
 
     fun selectPeriod(period: SpendingPeriod) {
         _selectedPeriod.value = period
+        _periodOffset.value = 0
+    }
+
+    fun shiftPeriodOffset(delta: Int) {
+        val next = (_periodOffset.value + delta).coerceAtMost(0)
+        _periodOffset.value = next
     }
 
     fun retrySyncOrLoad() {
@@ -176,60 +220,203 @@ class AutoSplitViewModel(
         repository.dismissSyncBanner()
     }
 
+    fun markMyRentPaid() {
+        val snap = (ledgerState.value as? LoadState.Ready)?.data ?: return
+        viewModelScope.launch {
+            repository.markMyRentPaid(
+                householdId = snap.household.id,
+                signedInMemberId = snap.signedInMember.id,
+                yearMonth = snap.currentMonthRentStatus.yearMonth,
+                amountPaise = snap.household.monthlyRentPerPersonPaise
+            )
+        }
+    }
+
+    fun dismissRentPopupForMonth() {
+        val snap = (ledgerState.value as? LoadState.Ready)?.data ?: return
+        viewModelScope.launch {
+            repository.dismissRentPopupForMonth(
+                householdId = snap.household.id,
+                signedInMemberId = snap.signedInMember.id,
+                yearMonth = snap.currentMonthRentStatus.yearMonth,
+                amountPaise = snap.household.monthlyRentPerPersonPaise
+            )
+        }
+    }
+
+    fun setRentRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setRentRemindersEnabled(enabled)
+        }
+    }
+
     suspend fun saveExpense(
         householdId: String,
-        clientTransactionId: String,
+        signedInMemberId: String,
+        clientOperationId: String,
         description: String,
         amountPaise: Long,
         payerId: String,
+        purchaseDateIso: String,
         orderedParticipantIds: List<String>
     ): Result<Boolean> {
         return repository.saveExpense(
             householdId = householdId,
-            clientTransactionId = clientTransactionId,
+            signedInMemberId = signedInMemberId,
+            clientOperationId = clientOperationId,
             description = description,
             amountPaise = amountPaise,
             payerId = payerId,
+            purchaseDateIso = purchaseDateIso,
             orderedParticipantIds = orderedParticipantIds
         )
     }
 
-    suspend fun recordConfirmedDirectRepayment(
+    suspend fun editExpense(
         householdId: String,
-        clientTransactionId: String,
-        fromMemberId: String,
-        toMemberId: String,
-        amountPaise: Long
-    ): Result<Boolean> {
-        return repository.recordConfirmedDirectRepayment(
+        signedInMemberId: String,
+        expenseId: String,
+        newDescription: String,
+        newAmountPaise: Long,
+        newPayerId: String,
+        newPurchaseDateIso: String,
+        orderedParticipantIds: List<String>
+    ): Result<Unit> {
+        return repository.editExpense(
             householdId = householdId,
-            clientTransactionId = clientTransactionId,
-            fromMemberId = fromMemberId,
+            signedInMemberId = signedInMemberId,
+            expenseId = expenseId,
+            newDescription = newDescription,
+            newAmountPaise = newAmountPaise,
+            newPayerId = newPayerId,
+            newPurchaseDateIso = newPurchaseDateIso,
+            orderedParticipantIds = orderedParticipantIds
+        )
+    }
+
+    suspend fun reportUpiSettlementPaid(
+        householdId: String,
+        signedInMemberId: String,
+        clientOperationId: String,
+        toMemberId: String,
+        amountPaise: Long,
+        externalReference: String?
+    ): Result<Boolean> {
+        return repository.reportUpiSettlementPaid(
+            householdId = householdId,
+            signedInMemberId = signedInMemberId,
+            clientOperationId = clientOperationId,
             toMemberId = toMemberId,
-            amountPaise = amountPaise
+            amountPaise = amountPaise,
+            externalReference = externalReference
+        )
+    }
+
+    suspend fun confirmSettlementReceipt(
+        householdId: String,
+        signedInMemberId: String,
+        settlementId: String,
+        received: Boolean
+    ): Result<Unit> {
+        return repository.confirmSettlementReceipt(
+            householdId = householdId,
+            signedInMemberId = signedInMemberId,
+            settlementId = settlementId,
+            received = received
         )
     }
 
     suspend fun startCashfreeSettlement(
         householdId: String,
-        clientTransactionId: String,
-        fromMemberId: String,
+        signedInMemberId: String,
+        clientOperationId: String,
         toMemberId: String,
         amountPaise: Long
     ): RemoteResult<com.autosplit.app.data.remote.CashfreeOrderSession> {
         return repository.startCashfreeSettlement(
             householdId = householdId,
-            clientTransactionId = clientTransactionId,
-            fromMemberId = fromMemberId,
+            signedInMemberId = signedInMemberId,
+            clientOperationId = clientOperationId,
             toMemberId = toMemberId,
             amountPaise = amountPaise
         )
     }
 
-    class Factory(private val repository: AutoSplitRepository) : ViewModelProvider.Factory {
+    suspend fun updateMyPaymentDetails(
+        householdId: String,
+        signedInMemberId: String,
+        upiId: String?,
+        qrStoragePath: String?
+    ): Result<Unit> {
+        return repository.updateMyPaymentDetails(
+            householdId = householdId,
+            signedInMemberId = signedInMemberId,
+            upiId = upiId,
+            qrStoragePath = qrStoragePath
+        )
+    }
+
+    suspend fun changePassword(newPassword: String): RemoteResult<Unit> {
+        return repository.changePassword(newPassword)
+    }
+
+    fun checkForUpdate() {
+        viewModelScope.launch {
+            _updateCheckState.value = UpdateCheckUiState.Checking
+            when (val res = appUpdateManager.checkForUpdate()) {
+                is RemoteResult.Success -> {
+                    val info = res.value
+                    _updateCheckState.value = if (info == null) {
+                        UpdateCheckUiState.UpToDate
+                    } else {
+                        UpdateCheckUiState.Available(info)
+                    }
+                }
+                is RemoteResult.Failure -> {
+                    _updateCheckState.value = UpdateCheckUiState.Error(res.message)
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context, info: AppUpdateInfo) {
+        viewModelScope.launch {
+            _updateCheckState.value = UpdateCheckUiState.Downloading(info)
+            when (val res = appUpdateManager.downloadAndVerifyApk(context, info)) {
+                is RemoteResult.Success -> {
+                    appUpdateManager.launchAndroidInstaller(context, res.value)
+                    _updateCheckState.value = UpdateCheckUiState.Available(info)
+                }
+                is RemoteResult.Failure -> {
+                    _updateCheckState.value = UpdateCheckUiState.Error(res.message)
+                }
+            }
+        }
+    }
+
+    fun counterpartyDetail(counterparty: Member): CounterpartyBalanceDetail? {
+        val data = (balancesState.value as? LoadState.Ready)?.data ?: return null
+        return LedgerCalculator.computeCounterpartyDetail(
+            counterparty = counterparty,
+            signedInMemberId = data.signedInMember.id,
+            expenses = data.expenses,
+            repayments = data.repayments
+        )
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            repository.signOut()
+        }
+    }
+
+    class Factory(
+        private val repository: AutoSplitRepository,
+        private val appUpdateManager: AppUpdateManager
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return AutoSplitViewModel(repository) as T
+            return AutoSplitViewModel(repository, appUpdateManager) as T
         }
     }
 }

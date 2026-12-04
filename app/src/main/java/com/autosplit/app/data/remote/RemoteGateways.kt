@@ -3,6 +3,7 @@ package com.autosplit.app.data.remote
 import com.autosplit.app.BuildConfig
 import com.autosplit.app.domain.model.ExpenseRecord
 import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
+import com.autosplit.app.domain.model.MonthlyRentStatus
 import com.autosplit.app.domain.model.RepaymentConfirmationStatus
 import com.autosplit.app.domain.model.RepaymentRecord
 
@@ -18,26 +19,37 @@ enum class RemoteFailureReason {
     NOT_CONFIGURED,
     OFFLINE,
     UNAUTHORIZED,
+    FORBIDDEN,
+    CONFLICT,
     SERVER_ERROR
 }
 
+data class AuthenticatedAccount(
+    val userId: String,
+    val householdId: String,
+    val email: String,
+    val accessToken: String,
+    val refreshToken: String?
+)
+
 interface AuthRemoteGateway {
     val isConfigured: Boolean
-    suspend fun signInWithAccount(identifier: String, credential: String): RemoteResult<AuthenticatedAccount>
-    suspend fun joinHouseholdByCode(inviteCode: String, memberName: String, contact: String): RemoteResult<HouseholdLedgerSnapshot>
+    suspend fun signInWithEmail(email: String, password: String): RemoteResult<AuthenticatedAccount>
+    suspend fun recoverPassword(email: String): RemoteResult<Unit>
+    suspend fun changePassword(accessToken: String, newPassword: String): RemoteResult<Unit>
+    suspend fun claimInviteAndResolveHousehold(accessToken: String, userId: String, inviteCode: String): RemoteResult<String>
+    suspend fun refreshSession(refreshToken: String): RemoteResult<AuthenticatedAccount>
 }
-
-data class AuthenticatedAccount(
-    val memberId: String,
-    val householdId: String,
-    val authToken: String
-)
 
 interface LedgerRemoteGateway {
     val isConfigured: Boolean
-    suspend fun fetchHouseholdLedger(householdId: String): RemoteResult<HouseholdLedgerSnapshot>
-    suspend fun pushExpenseIdempotently(expense: ExpenseRecord): RemoteResult<Unit>
-    suspend fun pushRepaymentIdempotently(repayment: RepaymentRecord): RemoteResult<Unit>
+    suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String): RemoteResult<HouseholdLedgerSnapshot>
+    suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord): RemoteResult<Unit>
+    suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int): RemoteResult<Int>
+    suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord): RemoteResult<Unit>
+    suspend fun confirmSettlementAtomic(accessToken: String, settlementId: String, received: Boolean): RemoteResult<RepaymentConfirmationStatus>
+    suspend fun upsertRentStatus(accessToken: String, rentStatus: MonthlyRentStatus): RemoteResult<Unit>
+    suspend fun upsertPaymentDetails(accessToken: String, userId: String, householdId: String, upiId: String?, qrStoragePath: String?): RemoteResult<Unit>
 }
 
 data class CashfreeOrderSession(
@@ -47,100 +59,38 @@ data class CashfreeOrderSession(
 
 interface CashfreePaymentGateway {
     val isConfigured: Boolean
-
-    /**
-     * Requests a server-created Cashfree order session. Never marks payment as confirmed locally.
-     */
     suspend fun createPaymentOrder(
         householdId: String,
         fromMemberId: String,
         toMemberId: String,
         amountPaise: Long,
-        clientTransactionId: String
+        clientOperationId: String
     ): RemoteResult<CashfreeOrderSession>
 
-    /**
-     * Queries authoritative backend verification for an existing Cashfree order.
-     * Only server-verified PAID status should return [RepaymentConfirmationStatus.CONFIRMED].
-     */
     suspend fun verifyPaymentStatus(orderId: String): RemoteResult<RepaymentConfirmationStatus>
-}
-
-/**
- * Empty remote gateways until real backend URLs, auth provider, and Cashfree keys are supplied.
- * Never returns invented or fallback data.
- */
-class UnconfiguredAuthRemoteGateway : AuthRemoteGateway {
-    override val isConfigured: Boolean = BuildConfig.API_BASE_URL.isNotBlank()
-
-    override suspend fun signInWithAccount(
-        identifier: String,
-        credential: String
-    ): RemoteResult<AuthenticatedAccount> {
-        return RemoteResult.Failure(
-            reason = RemoteFailureReason.NOT_CONFIGURED,
-            message = "Remote authentication is not configured yet. Connect your backend endpoint to sign in."
-        )
-    }
-
-    override suspend fun joinHouseholdByCode(
-        inviteCode: String,
-        memberName: String,
-        contact: String
-    ): RemoteResult<HouseholdLedgerSnapshot> {
-        return RemoteResult.Failure(
-            reason = RemoteFailureReason.NOT_CONFIGURED,
-            message = "Remote household lookup is not configured yet. Create your household locally or connect your backend."
-        )
-    }
-}
-
-class UnconfiguredLedgerRemoteGateway : LedgerRemoteGateway {
-    override val isConfigured: Boolean = BuildConfig.API_BASE_URL.isNotBlank()
-
-    override suspend fun fetchHouseholdLedger(householdId: String): RemoteResult<HouseholdLedgerSnapshot> {
-        return RemoteResult.Failure(
-            reason = RemoteFailureReason.NOT_CONFIGURED,
-            message = "Remote sync endpoint is not configured yet."
-        )
-    }
-
-    override suspend fun pushExpenseIdempotently(expense: ExpenseRecord): RemoteResult<Unit> {
-        return RemoteResult.Failure(
-            reason = RemoteFailureReason.NOT_CONFIGURED,
-            message = "Remote sync endpoint is not configured yet."
-        )
-    }
-
-    override suspend fun pushRepaymentIdempotently(repayment: RepaymentRecord): RemoteResult<Unit> {
-        return RemoteResult.Failure(
-            reason = RemoteFailureReason.NOT_CONFIGURED,
-            message = "Remote sync endpoint is not configured yet."
-        )
-    }
 }
 
 class UnconfiguredCashfreePaymentGateway : CashfreePaymentGateway {
     override val isConfigured: Boolean =
-        BuildConfig.API_BASE_URL.isNotBlank() && BuildConfig.CASHFREE_APP_ID.isNotBlank()
+        BuildConfig.SUPABASE_URL.isNotBlank() && BuildConfig.CASHFREE_APP_ID.isNotBlank()
 
     override suspend fun createPaymentOrder(
         householdId: String,
         fromMemberId: String,
         toMemberId: String,
         amountPaise: Long,
-        clientTransactionId: String
+        clientOperationId: String
     ): RemoteResult<CashfreeOrderSession> {
         return RemoteResult.Failure(
             reason = RemoteFailureReason.NOT_CONFIGURED,
-            message = "Cashfree Payments is not configured yet. Connect your Cashfree order backend before starting an online payment."
+            message = "Cashfree automatic verification is not configured. Use personal UPI settlement and 'I've paid' instead."
         )
     }
 
     override suspend fun verifyPaymentStatus(orderId: String): RemoteResult<RepaymentConfirmationStatus> {
         return RemoteResult.Failure(
             reason = RemoteFailureReason.NOT_CONFIGURED,
-            message = "Cashfree payment verification is not configured yet."
+            message = "Cashfree verification endpoint is not configured."
         )
     }
 }

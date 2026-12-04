@@ -13,12 +13,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.autosplit.app.data.repository.AutoSplitRepository
 import com.autosplit.app.ui.AutoSplitViewModel
+import com.autosplit.app.ui.account.AccountScreen
 import com.autosplit.app.ui.activity.ActivityScreen
 import com.autosplit.app.ui.addexpense.AddExpenseScreen
 import com.autosplit.app.ui.balances.BalancesScreen
@@ -27,6 +30,9 @@ import com.autosplit.app.ui.onboarding.OnboardingScreen
 import com.autosplit.app.ui.theme.AutoSplitSpacing
 
 private const val ROUTE_ADD_EXPENSE = "add_expense"
+private const val ROUTE_EDIT_EXPENSE = "edit_expense/{expenseId}"
+private const val ROUTE_ACCOUNT = "account"
+private const val ROUTE_ACTIVITY_DETAIL = "activity?expenseId={expenseId}"
 
 @Composable
 fun AutoSplitAppRoot(
@@ -41,7 +47,7 @@ fun AutoSplitAppRoot(
     ) {
         when (val currentSession = session) {
             null -> {
-                // Waiting for DataStore initial read; render quiet neutral background
+                // Waiting for DataStore initial read; prevents flashing login screen on launch
                 Box(modifier = Modifier.fillMaxSize())
             }
 
@@ -62,14 +68,19 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: TopLevelDestination.HOME.route
 
+    val session by viewModel.sessionState.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val selectedPeriod by viewModel.selectedPeriod.collectAsStateWithLifecycle()
+    val periodOffset by viewModel.periodOffset.collectAsStateWithLifecycle()
     val syncBannerState by viewModel.syncBannerState.collectAsStateWithLifecycle()
     val activityState by viewModel.activityState.collectAsStateWithLifecycle()
     val balancesState by viewModel.balancesState.collectAsStateWithLifecycle()
     val ledgerState by viewModel.ledgerState.collectAsStateWithLifecycle()
+    val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
 
-    val selectedDestination = TopLevelDestination.entries.firstOrNull { it.route == currentRoute }
+    val selectedDestination = TopLevelDestination.entries.firstOrNull {
+        currentRoute == it.route || (it == TopLevelDestination.ACTIVITY && currentRoute.startsWith("activity"))
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
@@ -81,39 +92,98 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
                 HomeScreen(
                     homeState = homeState,
                     selectedPeriod = selectedPeriod,
+                    periodOffset = periodOffset,
                     syncBannerState = syncBannerState,
                     onSelectPeriod = viewModel::selectPeriod,
+                    onShiftPeriod = viewModel::shiftPeriodOffset,
                     onRetry = viewModel::retrySyncOrLoad,
-                    onDismissSyncBanner = viewModel::dismissSyncBanner
+                    onDismissSyncBanner = viewModel::dismissSyncBanner,
+                    onMarkMyRentPaid = viewModel::markMyRentPaid,
+                    onDismissRentPopup = viewModel::dismissRentPopupForMonth,
+                    onOpenAccount = { navController.navigate(ROUTE_ACCOUNT) },
+                    onOpenExpenseDetail = { expenseId ->
+                        navController.navigate("activity?expenseId=$expenseId") {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                        }
+                    }
                 )
             }
-            composable(TopLevelDestination.ACTIVITY.route) {
+            composable(
+                route = ROUTE_ACTIVITY_DETAIL,
+                arguments = listOf(
+                    navArgument("expenseId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    }
+                )
+            ) { entry ->
+                val expenseId = entry.arguments?.getString("expenseId")
                 ActivityScreen(
                     activityState = activityState,
-                    onRetry = viewModel::retrySyncOrLoad
+                    initialSelectedExpenseId = expenseId,
+                    onRetry = viewModel::retrySyncOrLoad,
+                    onEditExpense = { editId ->
+                        navController.navigate("edit_expense/$editId")
+                    },
+                    onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt
                 )
             }
             composable(TopLevelDestination.BALANCES.route) {
                 BalancesScreen(
                     balancesState = balancesState,
                     onRetry = viewModel::retrySyncOrLoad,
-                    onRecordConfirmedDirectRepayment = viewModel::recordConfirmedDirectRepayment,
+                    onReportUpiSettlementPaid = viewModel::reportUpiSettlementPaid,
+                    onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt,
                     onStartCashfreeSettlement = viewModel::startCashfreeSettlement
                 )
             }
             composable(ROUTE_ADD_EXPENSE) {
                 AddExpenseScreen(
                     ledgerState = ledgerState,
+                    editingExpenseId = null,
                     onBack = { navController.popBackStack() },
                     onRetryLoad = viewModel::retrySyncOrLoad,
                     onSaveExpense = viewModel::saveExpense,
                     onSaved = { navController.popBackStack() }
                 )
             }
+            composable(
+                route = ROUTE_EDIT_EXPENSE,
+                arguments = listOf(navArgument("expenseId") { type = NavType.StringType })
+            ) { entry ->
+                val expenseId = entry.arguments?.getString("expenseId")
+                AddExpenseScreen(
+                    ledgerState = ledgerState,
+                    editingExpenseId = expenseId,
+                    onBack = { navController.popBackStack() },
+                    onRetryLoad = viewModel::retrySyncOrLoad,
+                    onSaveExpense = viewModel::saveExpense,
+                    onEditExpense = viewModel::editExpense,
+                    onSaved = { navController.popBackStack() }
+                )
+            }
+            composable(ROUTE_ACCOUNT) {
+                AccountScreen(
+                    ledgerState = ledgerState,
+                    session = session,
+                    updateCheckState = updateCheckState,
+                    onBack = { navController.popBackStack() },
+                    onRetryLoad = viewModel::retrySyncOrLoad,
+                    onSavePaymentDetails = viewModel::updateMyPaymentDetails,
+                    onToggleRentReminders = viewModel::setRentRemindersEnabled,
+                    onChangePassword = viewModel::changePassword,
+                    onCheckForUpdate = viewModel::checkForUpdate,
+                    onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                    onSignOut = viewModel::signOut
+                )
+            }
         }
 
         if (selectedDestination != null) {
-            // Floating + button placed clearly above the floating bottom navigation bar
             FloatingAddExpenseButton(
                 onClick = {
                     if (currentRoute != ROUTE_ADD_EXPENSE) {
@@ -134,8 +204,13 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
             FloatingBottomNavigationBar(
                 selectedDestination = selectedDestination,
                 onSelectDestination = { destination ->
-                    if (destination.route != currentRoute) {
-                        navController.navigate(destination.route) {
+                    val targetRoute = if (destination == TopLevelDestination.ACTIVITY) {
+                        "activity"
+                    } else {
+                        destination.route
+                    }
+                    if (destination != selectedDestination) {
+                        navController.navigate(targetRoute) {
                             popUpTo(navController.graph.findStartDestination().id) {
                                 saveState = true
                             }

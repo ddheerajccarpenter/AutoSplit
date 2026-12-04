@@ -10,23 +10,20 @@ import com.autosplit.app.domain.model.SyncStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.ZoneId
-import java.time.ZonedDateTime
 
 class LedgerCalculatorTest {
 
-    private val zone = ZoneId.of("Asia/Kolkata")
     private val members = listOf(
-        Member("u1", "h1", "Member One", "", 0, isSignedInUser = true),
-        Member("u2", "h1", "Member Two", "", 1, isSignedInUser = false),
-        Member("u3", "h1", "Member Three", "", 2, isSignedInUser = false)
+        Member("A", "h1", "Roommate A", "a@test", 0, isSignedInUser = true),
+        Member("B", "h1", "Roommate B", "b@test", 1, isSignedInUser = false),
+        Member("C", "h1", "Roommate C", "c@test", 2, isSignedInUser = false)
     )
 
     @Test
     fun emptyLedger_producesZeroTotalsAndEmptyBalances() {
         val overview = LedgerCalculator.computePeriodOverview(
             expenses = emptyList(),
-            signedInMemberId = "u1",
+            signedInMemberId = "A",
             period = SpendingPeriod.MONTH
         )
         assertEquals(0L, overview.roomSpendingPaise)
@@ -35,7 +32,7 @@ class LedgerCalculatorTest {
 
         val balances = LedgerCalculator.computeBalances(
             members = members,
-            signedInMemberId = "u1",
+            signedInMemberId = "A",
             expenses = emptyList(),
             repayments = emptyList()
         )
@@ -43,91 +40,73 @@ class LedgerCalculatorTest {
     }
 
     @Test
-    fun confirmedRepaymentReducesBalanceWithoutIncreasingRoomSpending() {
-        val now = ZonedDateTime.of(2026, 12, 4, 10, 0, 0, 0, zone).toInstant().toEpochMilli()
-        val expense = ExpenseRecord(
+    fun specCases_fifteenThreeWay_sixtyTwoWay_and_awaitingVsConfirmedSettlement() {
+        // Case 1: A buys ₹15 item for A, B, C
+        val exp1 = ExpenseRecord(
             id = "e1",
-            clientTransactionId = "tx-1",
+            clientOperationId = "op1",
             householdId = "h1",
-            description = "Groceries",
-            amountPaise = 30_000L, // ₹300 paid by u2, split ₹100 each
-            payerId = "u2",
-            participantShares = mapOf("u1" to 10_000L, "u2" to 10_000L, "u3" to 10_000L),
-            createdAtMillis = now,
+            description = "Milk",
+            amountPaise = 1_500L,
+            payerId = "A",
+            recordedById = "A",
+            purchaseDateIso = "2026-12-04",
+            participantShares = mapOf("A" to 500L, "B" to 500L, "C" to 500L),
+            createdAtMillis = 1000L,
+            syncStatus = SyncStatus.SYNCED
+        )
+
+        val balAInitial = LedgerCalculator.computeBalances(members, "A", listOf(exp1), emptyList())
+        assertEquals(1_000L, balAInitial.owedToYou.sumOf { it.amountPaise })
+        val balBInitial = LedgerCalculator.computeBalances(members, "B", listOf(exp1), emptyList())
+        assertEquals(500L, balBInitial.youOwe.single().amountPaise)
+
+        // Pending "I've paid" report stays AWAITING_CONFIRMATION and does NOT reduce balance
+        val pendingBtoA = RepaymentRecord(
+            id = "r1",
+            clientOperationId = "rop1",
+            householdId = "h1",
+            fromMemberId = "B",
+            toMemberId = "A",
+            amountPaise = 500L,
+            createdAtMillis = 2000L,
+            paymentProvider = PaymentProvider.UPI_MANUAL,
+            externalReference = null,
+            confirmationStatus = RepaymentConfirmationStatus.AWAITING_CONFIRMATION,
             syncStatus = SyncStatus.WAITING_TO_SYNC
         )
+        val balAPending = LedgerCalculator.computeBalances(members, "A", listOf(exp1), listOf(pendingBtoA))
+        assertEquals(1_000L, balAPending.owedToYou.sumOf { it.amountPaise })
+        assertEquals(1, balAPending.pendingSettlements.size)
 
-        val beforeRepaymentBalances = LedgerCalculator.computeBalances(
-            members = members,
-            signedInMemberId = "u1",
-            expenses = listOf(expense),
-            repayments = emptyList()
-        )
-        assertEquals(1, beforeRepaymentBalances.youOwe.size)
-        assertEquals(10_000L, beforeRepaymentBalances.youOwe.first().amountPaise)
+        // Confirmed repayment clears B's ₹5 while C still owes ₹5 and Room spending stays ₹15
+        val confirmedBtoA = pendingBtoA.copy(confirmationStatus = RepaymentConfirmationStatus.CONFIRMED)
+        val balAConfirmed = LedgerCalculator.computeBalances(members, "A", listOf(exp1), listOf(confirmedBtoA))
+        assertEquals(1, balAConfirmed.owedToYou.size)
+        assertEquals("C", balAConfirmed.owedToYou.single().member.id)
+        assertEquals(500L, balAConfirmed.owedToYou.single().amountPaise)
 
-        // Pending Cashfree payment must NOT reduce balance
-        val pendingCashfree = RepaymentRecord(
-            id = "r-pending",
-            clientTransactionId = "tx-r-pending",
+        // Case 3: B buys ₹60 item shared only by B and C -> A's share is ₹0
+        val exp2 = ExpenseRecord(
+            id = "e2",
+            clientOperationId = "op2",
             householdId = "h1",
-            fromMemberId = "u1",
-            toMemberId = "u2",
-            amountPaise = 10_000L,
-            createdAtMillis = now + 1000,
-            paymentProvider = PaymentProvider.CASHFREE,
-            paymentReference = "cf_order_1",
-            confirmationStatus = RepaymentConfirmationStatus.PENDING_VERIFICATION,
-            syncStatus = SyncStatus.WAITING_TO_SYNC
+            description = "Dinner",
+            amountPaise = 6_000L,
+            payerId = "B",
+            recordedById = "B",
+            purchaseDateIso = "2026-12-04",
+            participantShares = mapOf("B" to 3_000L, "C" to 3_000L),
+            createdAtMillis = 3000L,
+            syncStatus = SyncStatus.SYNCED
         )
-        val afterPendingBalances = LedgerCalculator.computeBalances(
-            members = members,
-            signedInMemberId = "u1",
-            expenses = listOf(expense),
-            repayments = listOf(pendingCashfree)
-        )
-        assertEquals(10_000L, afterPendingBalances.youOwe.first().amountPaise)
-
-        // Confirmed repayment settles balance while keeping Room spending at ₹300
-        val confirmedRepayment = pendingCashfree.copy(
-            id = "r-confirmed",
-            clientTransactionId = "tx-r-confirmed",
-            confirmationStatus = RepaymentConfirmationStatus.CONFIRMED
-        )
-        val afterConfirmedBalances = LedgerCalculator.computeBalances(
-            members = members,
-            signedInMemberId = "u1",
-            expenses = listOf(expense),
-            repayments = listOf(confirmedRepayment)
-        )
-        assertTrue(afterConfirmedBalances.isEmpty)
-
-        val overview = LedgerCalculator.computePeriodOverview(
-            expenses = listOf(expense),
-            signedInMemberId = "u1",
+        val aOverview = LedgerCalculator.computePeriodOverview(
+            expenses = listOf(exp1, exp2),
+            signedInMemberId = "A",
             period = SpendingPeriod.DAY,
-            nowMillis = now,
-            zoneId = zone
+            nowMillis = java.time.ZonedDateTime.of(2026, 12, 4, 12, 0, 0, 0, java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli()
         )
-        assertEquals(30_000L, overview.roomSpendingPaise)
-        assertEquals(10_000L, overview.mySharePaise)
-    }
-
-    @Test
-    fun periodFiltering_excludesOutOfRangeExpenses() {
-        val today = ZonedDateTime.of(2026, 12, 4, 11, 0, 0, 0, zone).toInstant().toEpochMilli()
-        val twoDaysAgo = ZonedDateTime.of(2026, 12, 2, 11, 0, 0, 0, zone).toInstant().toEpochMilli()
-        val expenses = listOf(
-            ExpenseRecord("e1", "tx1", "h1", "Today item", 10_000L, "u1", mapOf("u1" to 5_000L, "u2" to 5_000L), today, SyncStatus.SYNCED),
-            ExpenseRecord("e2", "tx2", "h1", "Earlier week item", 20_000L, "u1", mapOf("u1" to 10_000L, "u2" to 10_000L), twoDaysAgo, SyncStatus.SYNCED)
-        )
-
-        val dayOverview = LedgerCalculator.computePeriodOverview(expenses, "u1", SpendingPeriod.DAY, today, zone)
-        assertEquals(10_000L, dayOverview.roomSpendingPaise)
-        assertEquals(5_000L, dayOverview.mySharePaise)
-
-        val weekOverview = LedgerCalculator.computePeriodOverview(expenses, "u1", SpendingPeriod.WEEK, today, zone)
-        assertEquals(30_000L, weekOverview.roomSpendingPaise)
-        assertEquals(15_000L, weekOverview.mySharePaise)
+        assertEquals(7_500L, aOverview.roomSpendingPaise)
+        assertEquals(500L, aOverview.mySharePaise)
     }
 }

@@ -20,8 +20,17 @@ release/
 build/
 **/build/
 
-# Local configuration file (sdk path, etc)
+# Local configuration & secrets
 local.properties
+keystore.properties
+*.jks
+*.keystore
+.env
+.env.local
+
+# Web companion build & deps
+web/node_modules/
+web/dist/
 
 # Android Studio / IntelliJ user-specific files
 .idea/workspace.xml

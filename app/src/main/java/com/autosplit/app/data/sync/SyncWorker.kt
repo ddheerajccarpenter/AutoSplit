@@ -10,10 +10,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.autosplit.app.AutoSplitApplication
-import com.autosplit.app.data.remote.RemoteFailureReason
-import com.autosplit.app.data.remote.RemoteResult
-import com.autosplit.app.data.repository.toDomain
-import com.autosplit.app.domain.model.SyncStatus
+import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 class SyncWorker(
@@ -23,52 +20,17 @@ class SyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? AutoSplitApplication ?: return Result.failure()
-        val dao = app.database.autoSplitDao()
-        val gateway = app.ledgerRemoteGateway
+        val session = app.sessionPreferences.sessionFlow.first()
+        val userId = session.signedInMemberId ?: return Result.success()
+        val householdId = session.householdId ?: return Result.success()
 
-        if (!gateway.isConfigured) {
-            // Leave items in WAITING_TO_SYNC until the user configures a remote endpoint.
+        if (!app.repository.isRemoteConfigured) {
             return Result.success()
         }
 
-        var shouldRetry = false
-
-        val pendingExpenses = dao.getPendingExpenses()
-        for (expenseEntity in pendingExpenses) {
-            val fullExpense = dao.getExpenseWithSharesById(expenseEntity.id) ?: continue
-            when (val res = gateway.pushExpenseIdempotently(fullExpense.toDomain())) {
-                is RemoteResult.Success -> {
-                    dao.updateExpenseSyncStatus(expenseEntity.id, SyncStatus.SYNCED.name)
-                }
-                is RemoteResult.Failure -> {
-                    if (res.reason == RemoteFailureReason.OFFLINE || res.reason == RemoteFailureReason.SERVER_ERROR) {
-                        dao.updateExpenseSyncStatus(expenseEntity.id, SyncStatus.WAITING_TO_SYNC.name)
-                        shouldRetry = true
-                    } else if (res.reason == RemoteFailureReason.UNAUTHORIZED) {
-                        dao.updateExpenseSyncStatus(expenseEntity.id, SyncStatus.SYNC_FAILED.name)
-                    }
-                }
-            }
-        }
-
-        val pendingRepayments = dao.getPendingRepayments()
-        for (repaymentEntity in pendingRepayments) {
-            when (val res = gateway.pushRepaymentIdempotently(repaymentEntity.toDomain())) {
-                is RemoteResult.Success -> {
-                    dao.updateRepaymentSyncStatus(repaymentEntity.id, SyncStatus.SYNCED.name)
-                }
-                is RemoteResult.Failure -> {
-                    if (res.reason == RemoteFailureReason.OFFLINE || res.reason == RemoteFailureReason.SERVER_ERROR) {
-                        dao.updateRepaymentSyncStatus(repaymentEntity.id, SyncStatus.WAITING_TO_SYNC.name)
-                        shouldRetry = true
-                    } else if (res.reason == RemoteFailureReason.UNAUTHORIZED) {
-                        dao.updateRepaymentSyncStatus(repaymentEntity.id, SyncStatus.SYNC_FAILED.name)
-                    }
-                }
-            }
-        }
-
-        return if (shouldRetry) Result.retry() else Result.success()
+        val queueDone = app.repository.processQueueForUser(userId)
+        app.repository.refreshLedger(householdId, userId)
+        return if (queueDone) Result.success() else Result.retry()
     }
 
     companion object {

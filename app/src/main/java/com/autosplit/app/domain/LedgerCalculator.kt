@@ -4,13 +4,15 @@ import com.autosplit.app.core.time.PeriodFilter
 import com.autosplit.app.core.time.SpendingPeriod
 import com.autosplit.app.domain.model.ActivityEntry
 import com.autosplit.app.domain.model.BalanceSummary
+import com.autosplit.app.domain.model.ContributingExpenseItem
+import com.autosplit.app.domain.model.CounterpartyBalanceDetail
 import com.autosplit.app.domain.model.ExpenseRecord
+import com.autosplit.app.domain.model.HouseholdDefaults
 import com.autosplit.app.domain.model.Member
 import com.autosplit.app.domain.model.MemberBalance
 import com.autosplit.app.domain.model.PeriodOverview
 import com.autosplit.app.domain.model.RepaymentConfirmationStatus
 import com.autosplit.app.domain.model.RepaymentRecord
-import java.time.ZoneId
 
 object LedgerCalculator {
 
@@ -18,13 +20,22 @@ object LedgerCalculator {
         expenses: List<ExpenseRecord>,
         signedInMemberId: String,
         period: SpendingPeriod,
+        periodOffset: Int = 0,
         nowMillis: Long = System.currentTimeMillis(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        timezoneId: String = HouseholdDefaults.TIMEZONE
     ): PeriodOverview {
-        val range = PeriodFilter.rangeFor(period = period, nowMillis = nowMillis, zoneId = zoneId)
+        val range = PeriodFilter.dateRangeFor(
+            period = period,
+            periodOffset = periodOffset,
+            nowMillis = nowMillis,
+            timezoneId = timezoneId
+        )
         val filtered = expenses
-            .filter { it.createdAtMillis in range }
-            .sortedByDescending { it.createdAtMillis }
+            .filter { it.purchaseDateIso in range }
+            .sortedWith(
+                compareByDescending<ExpenseRecord> { it.purchaseDateIso }
+                    .thenByDescending { it.createdAtMillis }
+            )
 
         val roomSpending = filtered.sumOf { it.amountPaise }
         val myShare = filtered.sumOf { it.participantShares[signedInMemberId] ?: 0L }
@@ -32,7 +43,8 @@ object LedgerCalculator {
         return PeriodOverview(
             roomSpendingPaise = roomSpending,
             mySharePaise = myShare,
-            recentExpenses = filtered
+            recentExpenses = filtered,
+            periodLabel = range.displayLabel
         )
     }
 
@@ -49,7 +61,8 @@ object LedgerCalculator {
 
     /**
      * Computes pairwise net balances relative to [signedInMemberId] from real persisted expenses
-     * and CONFIRMED repayments only. Pending/failed repayments never reduce balances.
+     * and CONFIRMED repayments only. AWAITING_CONFIRMATION / NOT_RECEIVED / FAILED repayments
+     * never reduce balances, while pending reports remain visible so senders do not pay twice.
      */
     fun computeBalances(
         members: List<Member>,
@@ -103,9 +116,71 @@ object LedgerCalculator {
             }
         }
 
+        val pending = repayments.filter {
+            it.confirmationStatus == RepaymentConfirmationStatus.AWAITING_CONFIRMATION &&
+                (it.fromMemberId == signedInMemberId || it.toMemberId == signedInMemberId)
+        }.sortedByDescending { it.createdAtMillis }
+
         return BalanceSummary(
             youOwe = youOwe.sortedByDescending { it.amountPaise },
-            owedToYou = owedToYou.sortedByDescending { it.amountPaise }
+            owedToYou = owedToYou.sortedByDescending { it.amountPaise },
+            pendingSettlements = pending
+        )
+    }
+
+    fun computeCounterpartyDetail(
+        counterparty: Member,
+        signedInMemberId: String,
+        expenses: List<ExpenseRecord>,
+        repayments: List<RepaymentRecord>
+    ): CounterpartyBalanceDetail {
+        var netPaise = 0L
+        val contributing = mutableListOf<ContributingExpenseItem>()
+
+        expenses.sortedByDescending { it.purchaseDateIso }.forEach { expense ->
+            when {
+                expense.payerId == signedInMemberId -> {
+                    val theirShare = expense.participantShares[counterparty.id] ?: 0L
+                    if (theirShare > 0L) {
+                        netPaise += theirShare
+                        contributing += ContributingExpenseItem(expense, netImpactOnMePaise = theirShare)
+                    }
+                }
+                expense.payerId == counterparty.id -> {
+                    val myShare = expense.participantShares[signedInMemberId] ?: 0L
+                    if (myShare > 0L) {
+                        netPaise -= myShare
+                        contributing += ContributingExpenseItem(expense, netImpactOnMePaise = -myShare)
+                    }
+                }
+            }
+        }
+
+        val relevantRepayments = repayments.filter {
+            (it.fromMemberId == signedInMemberId && it.toMemberId == counterparty.id) ||
+                (it.fromMemberId == counterparty.id && it.toMemberId == signedInMemberId)
+        }.sortedByDescending { it.createdAtMillis }
+
+        relevantRepayments.forEach { rep ->
+            if (rep.confirmationStatus == RepaymentConfirmationStatus.CONFIRMED) {
+                if (rep.fromMemberId == signedInMemberId) {
+                    netPaise += rep.amountPaise
+                } else {
+                    netPaise -= rep.amountPaise
+                }
+            }
+        }
+
+        return CounterpartyBalanceDetail(
+            counterparty = counterparty,
+            netBalancePaise = netPaise,
+            contributingPurchases = contributing,
+            pendingSettlements = relevantRepayments.filter {
+                it.confirmationStatus == RepaymentConfirmationStatus.AWAITING_CONFIRMATION
+            },
+            confirmedRepayments = relevantRepayments.filter {
+                it.confirmationStatus == RepaymentConfirmationStatus.CONFIRMED
+            }
         )
     }
 }
