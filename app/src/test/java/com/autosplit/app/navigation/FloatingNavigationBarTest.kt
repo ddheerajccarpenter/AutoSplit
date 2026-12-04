@@ -2,6 +2,10 @@ package com.autosplit.app.navigation
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -61,11 +65,12 @@ class FloatingNavigationBarTest {
     @Test
     fun holdHome_dragAcrossActivityToBalances_previewsWithoutSwitchingThenNavigatesOnce() {
         val navigations = mutableListOf<TopLevelDestination>()
-        var current = TopLevelDestination.HOME
+        var current by mutableStateOf(TopLevelDestination.HOME)
 
         composeRule.setContent {
             AutoSplitTheme {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    Text(text = "${current.label} screen", modifier = Modifier.align(Alignment.TopCenter))
                     FloatingBottomNavigationBar(
                         selectedDestination = current,
                         onSelectDestination = { next ->
@@ -82,24 +87,24 @@ class FloatingNavigationBarTest {
         val activityBounds = composeRule.onNodeWithText("Activity").fetchSemanticsNode().boundsInRoot
         val balancesBounds = composeRule.onNodeWithText("Balances").fetchSemanticsNode().boundsInRoot
 
-        // Hold off-center inside Home -> drag slowly across Activity -> release on Balances
+        // Hold Home, pass Balances, reverse to Activity, then release without lifting.
         val offCenterHome = Offset(homeBounds.left + homeBounds.width * 0.25f, homeBounds.center.y)
         composeRule.onRoot().performTouchInput {
             down(offCenterHome)
             advanceEventTime(650L)
-            moveTo(Offset(activityBounds.center.x, activityBounds.center.y))
-            advanceEventTime(60L)
-        }
-        // Page must NOT have switched during drag!
-        assertTrue("Activity should only preview during drag", navigations.isEmpty())
-
-        composeRule.onRoot().performTouchInput {
             moveTo(Offset(balancesBounds.center.x, balancesBounds.center.y))
-            advanceEventTime(60L)
-            up()
+            advanceEventTime(80L)
+            moveTo(Offset(activityBounds.center.x, activityBounds.center.y))
+            advanceEventTime(80L)
         }
+        // Home remains the current page until the continuous drag is released.
+        assertTrue("The page must not change while the lens is being dragged", navigations.isEmpty())
+        composeRule.onNodeWithText("Home screen").assertExists()
+
+        composeRule.onRoot().performTouchInput { up() }
         composeRule.waitForIdle()
-        assertEquals(listOf(TopLevelDestination.BALANCES), navigations)
+        assertEquals(listOf(TopLevelDestination.ACTIVITY), navigations)
+        composeRule.onNodeWithText("Activity screen").assertExists()
     }
 
     @Test

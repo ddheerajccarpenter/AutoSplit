@@ -6,7 +6,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -41,8 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -153,7 +150,6 @@ fun FloatingBottomNavigationBar(
     val density = LocalDensity.current
     val viewConfiguration = LocalViewConfiguration.current
     val scope = rememberCoroutineScope()
-    val isDark = LocalAutoSplitDarkTheme.current
 
     val latestSelected by rememberUpdatedState(selectedDestination)
     val latestOnSelect by rememberUpdatedState(onSelectDestination)
@@ -168,7 +164,7 @@ fun FloatingBottomNavigationBar(
     val squashAnim = remember { Animatable(0f) }
 
     val liftSpring = remember { spring<Float>(dampingRatio = 0.78f, stiffness = 580f) }
-    val settleSpring = remember { spring<Float>(dampingRatio = 0.48f, stiffness = 220f) }
+    val settleSpring = remember { spring<Float>(dampingRatio = 0.82f, stiffness = 600f) }
     val snapSpring = remember { spring<Float>(dampingRatio = 0.72f, stiffness = 310f) }
     val jellySpring = remember { spring<Float>(dampingRatio = 0.30f, stiffness = 420f) }
 
@@ -188,12 +184,187 @@ fun FloatingBottomNavigationBar(
                 .widthIn(max = AutoSplitSpacing.MaxContentWidth)
                 .fillMaxWidth()
                 .height(64.dp)
+                .pointerInput(reducedMotion, latestSelected) {
+                    val barWidthPx = size.width.toFloat()
+                    val barHeightPx = size.height.toFloat()
+                    val padXPx = with(density) { 8.dp.toPx() }
+                    val gapPx = with(density) { 6.dp.toPx() }
+                    val slotWidthPx = (barWidthPx - 2f * padXPx - 2f * gapPx) / count
+                    val slotStepPx = slotWidthPx + gapPx
+                    val maxX = (count - 1) * slotStepPx
+                    val maxGivePx = with(density) { 14.dp.toPx() }
+                    val forgivenessXPx = with(density) { 32.dp.toPx() }
+                    val forgivenessYPx = with(density) { 44.dp.toPx() }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val downLocalX = (down.position.x - padXPx).coerceAtLeast(0f)
+                        val downIndex = nearestDestinationIndex(downLocalX, slotStepPx, count)
+                        pressedTapIndex = downIndex
+
+                        val touchSlop = viewConfiguration.touchSlop
+                        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+
+                        var tappedUp = false
+                        var abortedEarly = false
+                        var latestPos = down.position
+
+                        val timedResult = withTimeoutOrNull(longPressTimeoutMs) {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                if (change == null || change.isConsumed) {
+                                    abortedEarly = true
+                                    return@withTimeoutOrNull true
+                                }
+                                if (change.changedToUpIgnoreConsumed()) {
+                                    latestPos = change.position
+                                    tappedUp = true
+                                    return@withTimeoutOrNull true
+                                }
+                                if ((change.position - down.position).getDistance() > touchSlop) {
+                                    latestPos = change.position
+                                    abortedEarly = true
+                                    return@withTimeoutOrNull false
+                                }
+                                latestPos = change.position
+                            }
+                        }
+
+                        if (tappedUp) {
+                            val targetDest = destinations[downIndex]
+                            pressedTapIndex = -1
+                            if (targetDest != latestSelected) {
+                                targetRestIndex = targetDest.ordinal
+                                scope.launch {
+                                    val destX = targetDest.ordinal * slotStepPx
+                                    if (reducedMotion) lensXAnim.snapTo(destX)
+                                    else lensXAnim.animateTo(destX, snapSpring)
+                                }
+                                latestOnSelect(targetDest)
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        if (abortedEarly) {
+                            pressedTapIndex = -1
+                            return@awaitEachGesture
+                        }
+
+                        // A hold anywhere on the navbar previews the tab under the finger.
+                        if (timedResult == null) {
+                            isLifted = true
+                            pressedTapIndex = -1
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                            val anchorX = downIndex * slotStepPx
+                            val startPointerX = latestPos.x
+                            var currentDragX = anchorX
+                            previewIndex = downIndex
+
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, latestPos)
+
+                            if (!reducedMotion) {
+                                scope.launch { liftAnim.animateTo(1f, liftSpring) }
+                            }
+
+                            var completed = false
+                            var releaseX = latestPos.x
+                            var releaseY = latestPos.y
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                    if (change == null) break
+                                    if (change.changedToUpIgnoreConsumed()) {
+                                        releaseX = change.position.x
+                                        releaseY = change.position.y
+                                        completed = true
+                                        change.consume()
+                                        break
+                                    }
+                                    if (!change.pressed) break
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                                    val rawX = anchorX + (change.position.x - startPointerX)
+                                    currentDragX = rubberBandDrag(
+                                        rawX = rawX,
+                                        minX = 0f,
+                                        maxX = maxX,
+                                        givePx = min(maxGivePx, slotStepPx * 0.14f)
+                                    )
+                                    val vx = velocityTracker.calculateVelocity().x
+                                    val hovered = nearestDestinationIndex(currentDragX, slotStepPx, count)
+                                    if (hovered != previewIndex) {
+                                        previewIndex = hovered
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    scope.launch {
+                                        lensXAnim.snapTo(currentDragX)
+                                        if (reducedMotion) squashAnim.snapTo(0f)
+                                        else squashAnim.animateTo(computeDirectionalSquash(vx), jellySpring)
+                                    }
+                                }
+
+                                val releaseInside = completed && isReleaseInsideBarBounds(
+                                    releaseX, releaseY, barWidthPx, barHeightPx,
+                                    forgivenessXPx, forgivenessYPx
+                                )
+                                val chosenIndex = if (releaseInside) {
+                                    nearestDestinationIndex(currentDragX, slotStepPx, count)
+                                } else latestSelected.ordinal
+                                val target = destinations[chosenIndex]
+
+                                if (releaseInside && target != latestSelected) {
+                                    latestOnSelect(target)
+                                }
+                                targetRestIndex = if (releaseInside) chosenIndex else latestSelected.ordinal
+                                previewIndex = null
+                                pressedTapIndex = -1
+                                isLifted = false
+                                scope.launch {
+                                    if (reducedMotion) {
+                                        squashAnim.snapTo(0f)
+                                        liftAnim.snapTo(0f)
+                                        lensXAnim.snapTo(targetRestIndex * slotStepPx)
+                                    } else {
+                                        launch { squashAnim.animateTo(0f, jellySpring) }
+                                        launch { liftAnim.animateTo(0f, settleSpring) }
+                                        launch { lensXAnim.animateTo(targetRestIndex * slotStepPx, snapSpring) }
+                                    }
+                                }
+                            } finally {
+                                // System gesture cancellation must not leave a floating lens behind.
+                                if (isLifted) {
+                                    isLifted = false
+                                    previewIndex = null
+                                    pressedTapIndex = -1
+                                    scope.launch {
+                                        if (reducedMotion) {
+                                            liftAnim.snapTo(0f)
+                                            squashAnim.snapTo(0f)
+                                            lensXAnim.snapTo(latestSelected.ordinal * slotStepPx)
+                                        } else {
+                                            launch { liftAnim.animateTo(0f, settleSpring) }
+                                            launch { squashAnim.animateTo(0f, jellySpring) }
+                                            launch { lensXAnim.animateTo(latestSelected.ordinal * slotStepPx, snapSpring) }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            pressedTapIndex = -1
+                        }
+                    }
+                }
         ) {
             val horizontalPad = 8.dp
             val verticalPad = 7.dp
             val gap = 6.dp
             val barWidthPx = with(density) { maxWidth.toPx() }
-            val barHeightPx = with(density) { maxHeight.toPx() }
             val padXPx = with(density) { horizontalPad.toPx() }
             val gapPx = with(density) { gap.toPx() }
             val trackWidth = (maxWidth - horizontalPad * 2).coerceAtLeast(1.dp)
@@ -201,9 +372,6 @@ fun FloatingBottomNavigationBar(
             val slotWidthPx = with(density) { slotWidth.toPx() }
             val slotStepPx = slotWidthPx + gapPx
             val slotHeight = (maxHeight - verticalPad * 2).coerceAtLeast(1.dp)
-            val maxGivePx = with(density) { 14.dp.toPx() }
-            val forgivenessXPx = with(density) { 32.dp.toPx() }
-            val forgivenessYPx = with(density) { 44.dp.toPx() }
 
             LaunchedEffect(slotStepPx) {
                 if (!isLifted && slotStepPx > 0f) {
@@ -224,7 +392,6 @@ fun FloatingBottomNavigationBar(
                 }
             }
 
-            val maxX = ((count - 1) * slotStepPx).coerceAtLeast(0f)
             val normalizedFocusX = if (barWidthPx > 0f) {
                 ((padXPx + lensXAnim.value + slotWidthPx / 2f) / barWidthPx).coerceIn(0.08f, 0.92f)
             } else {
@@ -253,7 +420,8 @@ fun FloatingBottomNavigationBar(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = horizontalPad, vertical = verticalPad)
-                    .pointerInput(slotStepPx, barWidthPx, barHeightPx, reducedMotion) {
+                    /* .pointerInput(slotStepPx, barWidthPx, barHeightPx, reducedMotion) {
+                        return@pointerInput
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val downLocalX = (down.position.x - padXPx).coerceAtLeast(0f)
@@ -444,7 +612,7 @@ fun FloatingBottomNavigationBar(
                                 pressedTapIndex = -1
                             }
                         }
-                    }
+                    } */
             ) {
                 // Resting pale sage selected pill (hidden cleanly as lifted lens takes over)
                 if (restingPillAlpha > 0.01f) {
@@ -465,12 +633,12 @@ fun FloatingBottomNavigationBar(
                 // Lifted Translucent Liquid Glass Lens — top edge rises above the bar, never clipped
                 if (liftProgress > 0.01f) {
                     val overhang = if (reducedMotion) 2.dp else 12.dp
-                    val spreadFraction = if (reducedMotion) 0.04f else 0.22f
+                    val spreadFraction = 0.06f
                     val targetWidth = slotWidth * (1f + spreadFraction * liftProgress)
                     val targetHeight = slotHeight + overhang * liftProgress
                     val extraW = (targetWidth - slotWidth) / 2f
                     // Shift slightly upward so the top edge clearly rises above the bar
-                    val verticalLiftOffset = (-overhang * 0.58f) * liftProgress
+                    val verticalLiftOffset = -(4.dp * liftProgress)
 
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(28.dp),
