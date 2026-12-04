@@ -51,6 +51,7 @@ import com.autosplit.app.data.remote.RemoteResult
 import com.autosplit.app.data.repository.AutoSplitRepository
 import com.autosplit.app.domain.model.HouseholdDefaults
 import com.autosplit.app.ui.theme.AutoSplitSpacing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 private enum class AuthScreenMode {
@@ -94,7 +95,7 @@ fun OnboardingScreen(
 
     fun submitSignIn() {
         if (email.isBlank() || password.isBlank() || isSubmitting) return
-        scope.launch {
+        scope.launch(Dispatchers.Main.immediate) {
             isSubmitting = true
             errorMessage = null
             infoMessage = null
@@ -108,7 +109,7 @@ fun OnboardingScreen(
 
     fun submitRecovery() {
         if (recoveryEmail.isBlank() || isSubmitting) return
-        scope.launch {
+        scope.launch(Dispatchers.Main.immediate) {
             isSubmitting = true
             errorMessage = null
             infoMessage = null
@@ -124,7 +125,7 @@ fun OnboardingScreen(
 
     fun submitLocalHousehold() {
         if (isSubmitting) return
-        scope.launch {
+        scope.launch(Dispatchers.Main.immediate) {
             isSubmitting = true
             errorMessage = null
             infoMessage = null

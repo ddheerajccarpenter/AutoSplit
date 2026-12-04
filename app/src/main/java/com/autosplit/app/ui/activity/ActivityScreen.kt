@@ -52,6 +52,7 @@ import com.autosplit.app.domain.model.SyncStatus
 import com.autosplit.app.ui.ActivityUiData
 import com.autosplit.app.ui.home.formatShortTimestamp
 import com.autosplit.app.ui.theme.AutoSplitSpacing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -370,7 +371,7 @@ fun ActivityScreen(
                             ) {
                                 SpringButton(
                                     onClick = {
-                                        scope.launch {
+                                        scope.launch(Dispatchers.Main.immediate) {
                                             actionBusy = true
                                             onConfirmSettlementReceipt(
                                                 readyData.householdId,
@@ -389,7 +390,7 @@ fun ActivityScreen(
                                 }
                                 SpringOutlinedButton(
                                     onClick = {
-                                        scope.launch {
+                                        scope.launch(Dispatchers.Main.immediate) {
                                             actionBusy = true
                                             onConfirmSettlementReceipt(
                                                 readyData.householdId,

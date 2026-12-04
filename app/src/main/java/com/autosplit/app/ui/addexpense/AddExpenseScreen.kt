@@ -63,6 +63,7 @@ import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
 import com.autosplit.app.ui.theme.AutoSplitSpacing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.time.Instant
@@ -185,7 +186,7 @@ fun AddExpenseScreen(
         val payer = effectivePayerId ?: return
         if (!isFormValid) return
 
-        scope.launch {
+        scope.launch(Dispatchers.Main.immediate) {
             isSaving = true
             saveError = null
             val res = if (existingExpense != null) {
@@ -455,55 +456,6 @@ fun AddExpenseScreen(
                             )
                         }
 
-                        // Purchase date selector (defaults to today in household timezone)
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "Purchase date",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clickable(role = Role.Button) { showDatePicker = true }
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = effectiveDateIso,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        FaIcon(
-                                            icon = FaSolidIcon.CHEVRON_DOWN,
-                                            contentDescription = "Change purchase date",
-                                            size = 14.dp,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         // Paid by selector card
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -648,6 +600,46 @@ fun AddExpenseScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        // Compact editable Purchase date row (defaults to today in household timezone)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) { showDatePicker = true }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Purchase date",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = effectiveDateIso,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FaIcon(
+                                        icon = FaSolidIcon.CHEVRON_DOWN,
+                                        contentDescription = "Change purchase date",
+                                        size = 13.dp,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }

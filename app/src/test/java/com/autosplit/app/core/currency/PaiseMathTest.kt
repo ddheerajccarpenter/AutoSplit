@@ -40,6 +40,13 @@ class PaiseMathTest {
         assertEquals(3_334L, twoRemainder["m2"])
         assertEquals(3_333L, twoRemainder["m3"])
         assertEquals(10_001L, twoRemainder.values.sum())
+
+        // Changing selection order must NOT change who receives the extra paisa
+        val scrambledOrder = PaiseMath.splitEquallyInPaise(
+            totalPaise = 10_000L,
+            orderedParticipantIds = listOf("m3", "m1", "m2")
+        )
+        assertEquals(threeWay, scrambledOrder)
     }
 
     @Test

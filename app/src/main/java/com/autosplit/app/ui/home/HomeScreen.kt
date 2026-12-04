@@ -100,8 +100,6 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var askedPermissionOnce by rememberSaveable { mutableStateOf(false) }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -117,22 +115,8 @@ fun HomeScreen(
         todayInHousehold = todayInHousehold
     )
 
-    // Request Android 13+ notification permission in context when rent reminders apply
-    LaunchedEffect(showRentPopup) {
-        if (showRentPopup && !askedPermissionOnce && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            askedPermissionOnce = true
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                runCatching { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-            }
-        }
-    }
-
     if (showRentPopup) {
-        val monthLabel = formatYearMonthLabel(readyData.currentMonthRentStatus.yearMonth)
+        val monthLabel = formatYearMonthLabel(readyData!!.currentMonthRentStatus.yearMonth)
         val rentAmountText = PaiseMath.formatPaiseToRupees(readyData.currentMonthRentStatus.amountPaise)
         AlertDialog(
             onDismissRequest = onDismissRentPopup,
@@ -148,7 +132,20 @@ fun HomeScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDismissRentPopup) {
+                TextButton(
+                    onClick = {
+                        onDismissRentPopup()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                runCatching { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                            }
+                        }
+                    }
+                ) {
                     Text("Dismiss")
                 }
             }

@@ -76,6 +76,7 @@ import com.autosplit.app.domain.model.RepaymentRecord
 import com.autosplit.app.domain.model.SyncStatus
 import com.autosplit.app.ui.BalancesUiData
 import com.autosplit.app.ui.theme.AutoSplitSpacing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.util.UUID
@@ -253,7 +254,7 @@ fun BalancesScreen(
                                 signedInMemberId = data.signedInMember.id,
                                 busy = settlementBusy,
                                 onConfirm = { received ->
-                                    scope.launch {
+                                    scope.launch(Dispatchers.Main.immediate) {
                                         settlementBusy = true
                                         onConfirmSettlementReceipt(
                                             data.householdId,
@@ -406,7 +407,7 @@ fun BalancesScreen(
                             signedInMemberId = readyData.signedInMember.id,
                             busy = settlementBusy,
                             onConfirm = { received ->
-                                scope.launch {
+                                scope.launch(Dispatchers.Main.immediate) {
                                     settlementBusy = true
                                     onConfirmSettlementReceipt(
                                         readyData.householdId,
@@ -565,7 +566,7 @@ fun BalancesScreen(
                         onClick = {
                             val amount = validRepayPaise ?: return@SpringButton
                             val opId = settlementClientOpId ?: UUID.randomUUID().toString()
-                            scope.launch {
+                            scope.launch(Dispatchers.Main.immediate) {
                                 settlementBusy = true
                                 settlementError = null
                                 val res = onReportUpiSettlementPaid(

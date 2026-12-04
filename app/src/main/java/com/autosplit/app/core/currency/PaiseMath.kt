@@ -28,7 +28,8 @@ object PaiseMath {
 
     /**
      * Splits [totalPaise] across [orderedParticipantIds] using integer arithmetic.
-     * Any remainder paise are distributed one-by-one in participant order so the sum equals [totalPaise].
+     * Sorts participants in stable member-ID order before distributing remainder paise
+     * so changing the UI selection order never changes who receives extra paise.
      */
     fun splitEquallyInPaise(
         totalPaise: Long,
@@ -36,15 +37,15 @@ object PaiseMath {
     ): Map<String, Long> {
         require(totalPaise > 0L) { "Amount must be strictly positive in paise." }
         require(orderedParticipantIds.isNotEmpty()) { "At least one participant is required." }
-        val distinctIds = orderedParticipantIds.distinct()
-        require(distinctIds.size == orderedParticipantIds.size) { "Duplicate participant IDs are not allowed." }
+        val distinctSortedIds = orderedParticipantIds.distinct().sorted()
+        require(distinctSortedIds.size == orderedParticipantIds.size) { "Duplicate participant IDs are not allowed." }
 
-        val count = distinctIds.size.toLong()
+        val count = distinctSortedIds.size.toLong()
         val baseShare = totalPaise / count
         val remainder = (totalPaise % count).toInt()
 
-        return buildMap(distinctIds.size) {
-            distinctIds.forEachIndexed { index, memberId ->
+        return buildMap(distinctSortedIds.size) {
+            distinctSortedIds.forEachIndexed { index, memberId ->
                 val extra = if (index < remainder) 1L else 0L
                 put(memberId, baseShare + extra)
             }

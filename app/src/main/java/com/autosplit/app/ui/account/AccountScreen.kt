@@ -63,6 +63,7 @@ import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.ui.UpdateCheckUiState
 import com.autosplit.app.ui.theme.AutoSplitSpacing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 @Composable
@@ -298,7 +299,7 @@ fun AccountScreen(
                                 }
                                 SpringButton(
                                     onClick = {
-                                        scope.launch {
+                                        scope.launch(Dispatchers.Main.immediate) {
                                             onSavePaymentDetails(
                                                 data.household.id,
                                                 data.signedInMember.id,
@@ -425,7 +426,7 @@ fun AccountScreen(
                                             passwordError = "Passwords do not match."
                                             return@SpringOutlinedButton
                                         }
-                                        scope.launch {
+                                        scope.launch(Dispatchers.Main.immediate) {
                                             isChangingPassword = true
                                             passwordError = null
                                             passwordMessage = null

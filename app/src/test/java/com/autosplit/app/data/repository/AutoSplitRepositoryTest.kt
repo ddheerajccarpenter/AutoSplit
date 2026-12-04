@@ -389,4 +389,137 @@ class AutoSplitRepositoryTest {
             ).checkForUpdate() as RemoteResult.Success).value
         )
     }
+
+    @Test
+    fun phase2_offlineDoubleSaveSurvivesFileDbRestart_andPreviousMonthIsolatesTotals() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "phase2_restart_test_${System.currentTimeMillis()}.db"
+        try {
+            val db1 = Room.databaseBuilder(context, AutoSplitDatabase::class.java, dbName)
+                .allowMainThreadQueries()
+                .build()
+            val repo1 = AutoSplitRepository(
+                dao = db1.autoSplitDao(),
+                sessionPreferences = prefs,
+                authRemoteGateway = object : AuthRemoteGateway {
+                    override val isConfigured = false
+                    override suspend fun signInWithEmail(email: String, password: String) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun recoverPassword(email: String) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun changePassword(accessToken: String, newPassword: String) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun claimInviteAndResolveHousehold(accessToken: String, userId: String, inviteCode: String) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun refreshSession(refreshToken: String) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                },
+                ledgerRemoteGateway = object : LedgerRemoteGateway {
+                    override val isConfigured = false
+                    override suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun confirmSettlementAtomic(accessToken: String, settlementId: String, received: Boolean) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun upsertRentStatus(accessToken: String, rentStatus: MonthlyRentStatus) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun upsertPaymentDetails(accessToken: String, userId: String, householdId: String, upiId: String?, qrStoragePath: String?) =
+                        RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                },
+                cashfreePaymentGateway = UnconfiguredCashfreePaymentGateway(),
+                scheduleBackgroundSync = {}
+            )
+
+            val session = repo1.createLocalHousehold("Room 2B", "A", "", "B", "", "C", "").getOrThrow()
+            val aId = session.signedInMemberId!!
+            val hId = session.householdId!!
+            val snap1 = (repo1.observeLedger(hId, aId).first { it is LoadState.Ready } as LoadState.Ready).data
+            val participantIds = snap1.members.map { it.id }
+
+            // Save offline twice with same clientOperationId (double-tap simulation) in previous month
+            val prevMonthDate = LocalDate.now(ZoneId.of("Asia/Kolkata")).minusMonths(1).withDayOfMonth(15).toString()
+            val firstSave = repo1.saveExpense(
+                householdId = hId,
+                signedInMemberId = aId,
+                clientOperationId = "double-tap-op-1",
+                description = "Previous month gas",
+                amountPaise = 6_000L,
+                payerId = aId,
+                purchaseDateIso = prevMonthDate,
+                orderedParticipantIds = listOf(participantIds[1], participantIds[2]) // B and C only -> A's share is ₹0
+            ).getOrThrow()
+            val secondSave = repo1.saveExpense(
+                householdId = hId,
+                signedInMemberId = aId,
+                clientOperationId = "double-tap-op-1",
+                description = "Previous month gas",
+                amountPaise = 6_000L,
+                payerId = aId,
+                purchaseDateIso = prevMonthDate,
+                orderedParticipantIds = listOf(participantIds[1], participantIds[2])
+            ).getOrThrow()
+
+            assertTrue(firstSave)
+            assertFalse(secondSave)
+            db1.close()
+
+            // Reopen DB (simulating app kill & restart)
+            val db2 = Room.databaseBuilder(context, AutoSplitDatabase::class.java, dbName)
+                .allowMainThreadQueries()
+                .build()
+            val persistedQueue = db2.autoSplitDao().getQueuedOperationsForUser(aId)
+            assertEquals(1, persistedQueue.size)
+            assertEquals("double-tap-op-1", persistedQueue.single().operationId)
+
+            val repo2 = AutoSplitRepository(
+                dao = db2.autoSplitDao(),
+                sessionPreferences = prefs,
+                authRemoteGateway = object : AuthRemoteGateway {
+                    override val isConfigured = false
+                    override suspend fun signInWithEmail(email: String, password: String) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun recoverPassword(email: String) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun changePassword(accessToken: String, newPassword: String) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun claimInviteAndResolveHousehold(accessToken: String, userId: String, inviteCode: String) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun refreshSession(refreshToken: String) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                },
+                ledgerRemoteGateway = object : LedgerRemoteGateway {
+                    override val isConfigured = false
+                    override suspend fun fetchHouseholdLedger(accessToken: String, userId: String, householdId: String) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun createExpenseAtomic(accessToken: String, expense: ExpenseRecord) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun editExpenseAtomic(accessToken: String, expense: ExpenseRecord, expectedVersion: Int) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun reportSettlementAtomic(accessToken: String, repayment: RepaymentRecord) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun confirmSettlementAtomic(accessToken: String, settlementId: String, received: Boolean) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun upsertRentStatus(accessToken: String, rentStatus: MonthlyRentStatus) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                    override suspend fun upsertPaymentDetails(accessToken: String, userId: String, householdId: String, upiId: String?, qrStoragePath: String?) = RemoteResult.Failure(RemoteFailureReason.NOT_CONFIGURED, "")
+                },
+                cashfreePaymentGateway = UnconfiguredCashfreePaymentGateway(),
+                scheduleBackgroundSync = {}
+            )
+            val reopened = (repo2.observeLedger(hId, aId).first { it is LoadState.Ready } as LoadState.Ready).data
+            assertEquals(1, reopened.expenses.size)
+            assertEquals(SyncStatus.WAITING_TO_SYNC, reopened.expenses.single().syncStatus)
+            assertEquals(null, reopened.expenses.single().participantShares[aId])
+
+            // Current month totals remain ₹0; previous month totals show ₹60 and A's share ₹0; rent stays ₹5,500 / ₹16,500
+            val currentMonthOverview = LedgerCalculator.computePeriodOverview(
+                reopened.expenses, aId, com.autosplit.app.core.time.SpendingPeriod.MONTH, periodOffset = 0
+            )
+            val prevMonthOverview = LedgerCalculator.computePeriodOverview(
+                reopened.expenses, aId, com.autosplit.app.core.time.SpendingPeriod.MONTH, periodOffset = -1
+            )
+            assertEquals(0L, currentMonthOverview.roomSpendingPaise)
+            assertEquals(6_000L, prevMonthOverview.roomSpendingPaise)
+            assertEquals(0L, prevMonthOverview.mySharePaise)
+            assertEquals(550_000L, reopened.household.monthlyRentPerPersonPaise)
+            assertEquals(1_650_000L, reopened.household.monthlyRentTotalPaise)
+            db2.close()
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
 }

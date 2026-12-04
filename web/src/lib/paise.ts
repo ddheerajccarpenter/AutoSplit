@@ -59,6 +59,7 @@ export function splitEquallyInPaise(
   if (uniqueIds.length !== orderedMemberIds.length) {
     throw new Error('Duplicate participant IDs are not allowed.');
   }
+  uniqueIds.sort();
   const count = uniqueIds.length;
   const base = Math.floor(totalPaise / count);
   const remainder = totalPaise % count;
