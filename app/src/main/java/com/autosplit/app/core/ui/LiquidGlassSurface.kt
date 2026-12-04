@@ -24,15 +24,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * AGSL shader applied strictly to the liquid-glass background layer (never to foreground labels/icons)
- * to create genuine optical edge refraction, fluid highlight tracking across swipe/press,
- * and specular glass rim catching light.
+ * AGSL shader applied strictly to the liquid-glass surface layer (never to foreground labels/icons)
+ * to create genuine optical edge lensing, localized refraction beneath/along the moving glass lens,
+ * and specular rim sheen on Android 13+.
  */
 private const val LIQUID_GLASS_EDGE_SHADER = """
     uniform shader content;
     uniform float2 resolution;
     uniform float2 highlightFocus;
     uniform float pressDepth;
+    uniform float zoomAmount;
 
     half4 main(float2 coord) {
         float2 uv = coord / max(resolution, float2(1.0, 1.0));
@@ -40,64 +41,76 @@ private const val LIQUID_GLASS_EDGE_SHADER = """
         float2 delta = uv - center;
         float dist = length(delta);
 
-        // Strong outer optical lensing along the pill edge + subtle bend near press point
-        float edgeFactor = smoothstep(0.22, 0.52, dist);
-        float2 touchPull = (uv - highlightFocus) * (pressDepth * 0.035);
-        float2 refractedCoord = coord - (delta * (edgeFactor * 5.8)) - touchPull * resolution;
-        half4 base = content.eval(refractedCoord);
+        // Edge refraction band (strongest near bezel perimeter) + mild lens zoom near highlightFocus
+        float edgeFactor = smoothstep(0.20, 0.52, dist);
+        float zoomPull = (zoomAmount - 1.0) * 0.55;
+        float2 toFocus = uv - highlightFocus;
+        float focusFalloff = exp(-dot(toFocus, toFocus) * 6.0);
+        float2 refractedUv = uv - (delta * (edgeFactor * 0.045)) - (toFocus * (zoomPull * focusFalloff + pressDepth * 0.028));
+        half4 base = content.eval(refractedUv * resolution);
 
-        // Specular sheen tracking highlightFocus (slider pill or press coordinate)
-        float spotDist = length((uv - highlightFocus) * float2(1.0, 1.4));
-        float specular = clamp(1.0 - spotDist * 1.45, 0.0, 1.0);
-        float2 lightAxis = normalize(float2(-0.78 + (highlightFocus.x - 0.5) * 0.45, -0.62));
-        float rimSheen = clamp(dot(uv - center, lightAxis) + 0.36, 0.0, 1.0);
+        // Specular catchlight along top-left bezel and moving lens focus
+        float spotDist = length(toFocus * float2(1.0, 1.35));
+        float specular = clamp(1.0 - spotDist * 1.4, 0.0, 1.0);
+        float2 lightAxis = normalize(float2(-0.76 + (highlightFocus.x - 0.5) * 0.45, -0.64));
+        float rimSheen = clamp(dot(delta, lightAxis) + 0.36, 0.0, 1.0);
 
-        half boost = half(pow(rimSheen, 3.0) * 0.085 + pow(specular, 2.2) * (0.07 + pressDepth * 0.06));
+        half boost = half(pow(rimSheen, 3.0) * 0.075 + pow(specular, 2.2) * (0.06 + pressDepth * 0.07));
         return half4(base.rgb + boost, base.a);
     }
 """
 
 /**
- * Translucent Liquid Glass container for the floating bottom navigation bar, sliding active
- * indicator pill, and floating + action button. Foreground text/icons sit crisply above the glass.
+ * Translucent Liquid Glass container with optional clip separation so overhanging sibling
+ * elements (such as a lifted nav bar lens) can sit cleanly without clipping.
  */
 @Composable
 fun LiquidGlassSurface(
     shape: Shape,
     modifier: Modifier = Modifier,
-    shadowElevation: Dp = 14.dp,
+    shadowElevation: Dp = 12.dp,
     highlightShiftProgress: Float = 0f,
     highlightFocusX: Float = 0.28f + highlightShiftProgress * 0.25f,
     highlightFocusY: Float = 0.32f,
     pressDepth: Float = highlightShiftProgress,
+    zoomAmount: Float = 1.0f,
     tintAlpha: Float? = null,
+    useTranslucentLensFill: Boolean = false,
+    reducedMotion: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     val isDark = isSystemInDarkTheme()
-    val glassBaseColor = if (isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f)
+    val glassBaseColor = when {
+        useTranslucentLensFill && isDark -> Color(0xFF2B332D).copy(alpha = 0.72f)
+        useTranslucentLensFill -> Color.White.copy(alpha = 0.76f)
+        isDark -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f)
     }
-    val resolvedTintAlpha = tintAlpha ?: if (isDark) 0.16f else 0.22f
+    val resolvedTintAlpha = tintAlpha ?: when {
+        useTranslucentLensFill && isDark -> 0.26f
+        useTranslucentLensFill -> 0.22f
+        isDark -> 0.14f
+        else -> 0.14f
+    }
     val tintWash = MaterialTheme.colorScheme.primaryContainer.copy(alpha = resolvedTintAlpha)
 
     val topLeftHighlight = if (isDark) {
-        Color.White.copy(alpha = 0.32f)
+        Color.White.copy(alpha = if (useTranslucentLensFill) 0.46f else 0.28f)
     } else {
-        Color.White.copy(alpha = 0.94f)
+        Color.White.copy(alpha = if (useTranslucentLensFill) 0.98f else 0.92f)
     }
+    // Tuned for near-white (#FAF8F4) backgrounds: keep lifted bottom/right lens edges clearly visible
     val bottomRightEdge = if (isDark) {
-        Color.White.copy(alpha = 0.09f)
+        Color.White.copy(alpha = if (useTranslucentLensFill) 0.16f else 0.08f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)
+        Color(0xFFB5C2B7).copy(alpha = if (useTranslucentLensFill) 0.78f else 0.58f)
     }
 
     val shiftOffset = highlightFocusX * 220f
     val borderBrush = Brush.linearGradient(
         colors = listOf(
             topLeftHighlight,
-            topLeftHighlight.copy(alpha = 0.34f),
+            topLeftHighlight.copy(alpha = if (useTranslucentLensFill) 0.48f else 0.32f),
             bottomRightEdge
         ),
         start = Offset(shiftOffset * 0.35f, highlightFocusY * 45f),
@@ -117,17 +130,16 @@ fun LiquidGlassSurface(
             .shadow(
                 elevation = shadowElevation,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.15f),
-                spotColor = Color.Black.copy(alpha = 0.20f)
+                ambientColor = Color.Black.copy(alpha = if (useTranslucentLensFill) 0.16f else 0.12f),
+                spotColor = Color.Black.copy(alpha = if (useTranslucentLensFill) 0.24f else 0.16f)
             )
             .clip(shape)
     ) {
-        // Glass refraction & specular layer
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .graphicsLayer {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null) {
+                    if (!reducedMotion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null) {
                         agslShader.setFloatUniform("resolution", size.width, size.height)
                         agslShader.setFloatUniform(
                             "highlightFocus",
@@ -135,6 +147,7 @@ fun LiquidGlassSurface(
                             highlightFocusY.coerceIn(0f, 1f)
                         )
                         agslShader.setFloatUniform("pressDepth", pressDepth.coerceIn(0f, 1f))
+                        agslShader.setFloatUniform("zoomAmount", zoomAmount.coerceIn(0.9f, 1.25f))
                         renderEffect = RenderEffect
                             .createRuntimeShaderEffect(agslShader, "content")
                             .asComposeRenderEffect()
@@ -144,18 +157,21 @@ fun LiquidGlassSurface(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            topLeftHighlight.copy(alpha = if (isDark) 0.11f else 0.38f),
+                            topLeftHighlight.copy(alpha = if (isDark) 0.14f else 0.44f),
                             tintWash
                         )
                     )
                 )
         )
 
-        // Bright specular glass rim border
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .border(width = 1.dp, brush = borderBrush, shape = shape)
+                .border(
+                    width = if (useTranslucentLensFill) 1.25.dp else 1.dp,
+                    brush = borderBrush,
+                    shape = shape
+                )
         )
 
         content()

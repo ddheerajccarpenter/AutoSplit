@@ -18,17 +18,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +37,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -58,13 +55,11 @@ import com.autosplit.app.ui.balances.BalancesScreen
 import com.autosplit.app.ui.home.HomeScreen
 import com.autosplit.app.ui.onboarding.OnboardingScreen
 import com.autosplit.app.ui.theme.AutoSplitSpacing
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
-private const val ROUTE_MAIN_PAGER = "main_pager"
 private const val ROUTE_ADD_EXPENSE = "add_expense?focusAmount={focusAmount}"
 private const val ROUTE_EDIT_EXPENSE = "edit_expense/{expenseId}"
 private const val ROUTE_ACCOUNT = "account"
+private const val ROUTE_ACTIVITY_DETAIL = "activity?expenseId={expenseId}"
 
 @Composable
 fun AutoSplitAppRoot(
@@ -98,8 +93,7 @@ fun AutoSplitAppRoot(
 private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_MAIN_PAGER
-    val scope = rememberCoroutineScope()
+    val currentRoute = backStackEntry?.destination?.route ?: TopLevelDestination.HOME.route
     val reducedMotion = rememberReducedMotionEnabled()
     val haptic = LocalHapticFeedback.current
 
@@ -113,16 +107,11 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
     val ledgerState by viewModel.ledgerState.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
 
-    val pagerState = rememberPagerState(
-        initialPage = TopLevelDestination.HOME.ordinal,
-        pageCount = { TopLevelDestination.entries.size }
-    )
-    var selectedActivityExpenseId by remember { mutableStateOf<String?>(null) }
     var shakePulseTrigger by remember { mutableIntStateOf(0) }
 
-    val onMainPager = currentRoute == ROUTE_MAIN_PAGER
-    val selectedDestination = TopLevelDestination.entries.getOrElse(pagerState.currentPage) {
-        TopLevelDestination.HOME
+    // NavController is the single source of truth for the active top-level destination
+    val selectedDestination = TopLevelDestination.entries.firstOrNull {
+        currentRoute == it.route || (it == TopLevelDestination.ACTIVITY && currentRoute.startsWith("activity"))
     }
 
     // Hardware shake shortcut to jump straight to Amount (₹), controllable in Settings
@@ -185,98 +174,110 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
     }
 
     val slideSpring = spring<IntOffset>(
-        dampingRatio = 0.78f,
+        dampingRatio = 0.80f,
         stiffness = Spring.StiffnessMediumLow
     )
     val scaleSpring = spring<Float>(
-        dampingRatio = 0.76f,
+        dampingRatio = 0.78f,
         stiffness = Spring.StiffnessMediumLow
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
-            startDestination = ROUTE_MAIN_PAGER,
+            startDestination = TopLevelDestination.HOME.route,
             enterTransition = {
                 if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(animationSpec = slideSpring) { it / 2 } +
-                    scaleIn(animationSpec = scaleSpring, initialScale = 0.94f)
+                else slideInHorizontally(animationSpec = slideSpring) { it / 6 } +
+                    scaleIn(animationSpec = scaleSpring, initialScale = 0.97f)
             },
             exitTransition = {
                 if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(animationSpec = slideSpring) { -it / 4 } +
-                    scaleOut(animationSpec = scaleSpring, targetScale = 0.96f)
+                else slideOutHorizontally(animationSpec = slideSpring) { -it / 8 } +
+                    scaleOut(animationSpec = scaleSpring, targetScale = 0.98f)
             },
             popEnterTransition = {
                 if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(animationSpec = slideSpring) { -it / 4 } +
-                    scaleIn(animationSpec = scaleSpring, initialScale = 0.96f)
+                else slideInHorizontally(animationSpec = slideSpring) { -it / 8 } +
+                    scaleIn(animationSpec = scaleSpring, initialScale = 0.98f)
             },
             popExitTransition = {
                 if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(animationSpec = slideSpring) { it / 2 } +
-                    scaleOut(animationSpec = scaleSpring, targetScale = 0.94f)
+                else slideOutHorizontally(animationSpec = slideSpring) { it / 6 } +
+                    scaleOut(animationSpec = scaleSpring, targetScale = 0.97f)
             },
             modifier = Modifier.fillMaxSize()
         ) {
-            composable(ROUTE_MAIN_PAGER) {
-                HorizontalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 1,
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
-                    when (TopLevelDestination.entries[page]) {
-                        TopLevelDestination.HOME -> HomeScreen(
-                            homeState = homeState,
-                            selectedPeriod = selectedPeriod,
-                            periodOffset = periodOffset,
-                            syncBannerState = syncBannerState,
-                            onSelectPeriod = viewModel::selectPeriod,
-                            onShiftPeriod = viewModel::shiftPeriodOffset,
-                            onRetry = viewModel::retrySyncOrLoad,
-                            onDismissSyncBanner = viewModel::dismissSyncBanner,
-                            onSignInAgain = viewModel::signOut,
-                            onMarkMyRentPaid = viewModel::markMyRentPaid,
-                            onDismissRentPopup = viewModel::dismissRentPopupForMonth,
-                            onOpenAccount = { navController.navigate(ROUTE_ACCOUNT) },
-                            onOpenExpenseDetail = { expenseId ->
-                                selectedActivityExpenseId = expenseId
-                                scope.launch(Dispatchers.Main.immediate) {
-                                    pagerState.animateScrollToPage(
-                                        page = TopLevelDestination.ACTIVITY.ordinal,
-                                        animationSpec = spring(
-                                            dampingRatio = 0.80f,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        )
-                                    )
-                                }
+            composable(
+                route = TopLevelDestination.HOME.route,
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None }
+            ) {
+                HomeScreen(
+                    homeState = homeState,
+                    selectedPeriod = selectedPeriod,
+                    periodOffset = periodOffset,
+                    syncBannerState = syncBannerState,
+                    onSelectPeriod = viewModel::selectPeriod,
+                    onShiftPeriod = viewModel::shiftPeriodOffset,
+                    onRetry = viewModel::retrySyncOrLoad,
+                    onDismissSyncBanner = viewModel::dismissSyncBanner,
+                    onSignInAgain = viewModel::signOut,
+                    onMarkMyRentPaid = viewModel::markMyRentPaid,
+                    onDismissRentPopup = viewModel::dismissRentPopupForMonth,
+                    onOpenAccount = { navController.navigate(ROUTE_ACCOUNT) },
+                    onOpenExpenseDetail = { expenseId ->
+                        navController.navigate("activity?expenseId=$expenseId") {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
                             }
-                        )
-
-                        TopLevelDestination.ACTIVITY -> ActivityScreen(
-                            activityState = activityState,
-                            initialSelectedExpenseId = selectedActivityExpenseId,
-                            syncBannerState = syncBannerState,
-                            onRetry = viewModel::retrySyncOrLoad,
-                            onDismissSyncBanner = viewModel::dismissSyncBanner,
-                            onSignInAgain = viewModel::signOut,
-                            onRetryFailedExpense = viewModel::retryFailedExpense,
-                            onDiscardFailedExpense = viewModel::discardFailedExpense,
-                            onEditExpense = { editId ->
-                                navController.navigate("edit_expense/$editId")
-                            },
-                            onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt
-                        )
-
-                        TopLevelDestination.BALANCES -> BalancesScreen(
-                            balancesState = balancesState,
-                            onRetry = viewModel::retrySyncOrLoad,
-                            onReportUpiSettlementPaid = viewModel::reportUpiSettlementPaid,
-                            onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt,
-                            onStartCashfreeSettlement = viewModel::startCashfreeSettlement
-                        )
+                            launchSingleTop = true
+                        }
                     }
-                }
+                )
+            }
+
+            composable(
+                route = ROUTE_ACTIVITY_DETAIL,
+                arguments = listOf(
+                    navArgument("expenseId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    }
+                ),
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None }
+            ) { entry ->
+                val expenseId = entry.arguments?.getString("expenseId")
+                ActivityScreen(
+                    activityState = activityState,
+                    initialSelectedExpenseId = expenseId,
+                    syncBannerState = syncBannerState,
+                    onRetry = viewModel::retrySyncOrLoad,
+                    onDismissSyncBanner = viewModel::dismissSyncBanner,
+                    onSignInAgain = viewModel::signOut,
+                    onRetryFailedExpense = viewModel::retryFailedExpense,
+                    onDiscardFailedExpense = viewModel::discardFailedExpense,
+                    onEditExpense = { editId ->
+                        navController.navigate("edit_expense/$editId")
+                    },
+                    onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt
+                )
+            }
+
+            composable(
+                route = TopLevelDestination.BALANCES.route,
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None }
+            ) {
+                BalancesScreen(
+                    balancesState = balancesState,
+                    onRetry = viewModel::retrySyncOrLoad,
+                    onReportUpiSettlementPaid = viewModel::reportUpiSettlementPaid,
+                    onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt,
+                    onStartCashfreeSettlement = viewModel::startCashfreeSettlement
+                )
             }
 
             composable(
@@ -345,7 +346,7 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
             }
         }
 
-        if (onMainPager) {
+        if (selectedDestination != null) {
             FloatingAddExpenseButton(
                 onClick = {
                     navController.navigate("add_expense?focusAmount=false") {
@@ -365,19 +366,20 @@ private fun AuthenticatedShell(viewModel: AutoSplitViewModel) {
 
             FloatingBottomNavigationBar(
                 selectedDestination = selectedDestination,
-                pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction,
                 onSelectDestination = { destination ->
-                    if (destination == TopLevelDestination.ACTIVITY && pagerState.currentPage != destination.ordinal) {
-                        selectedActivityExpenseId = null
+                    val targetRoute = if (destination == TopLevelDestination.ACTIVITY) {
+                        "activity"
+                    } else {
+                        destination.route
                     }
-                    scope.launch(Dispatchers.Main.immediate) {
-                        pagerState.animateScrollToPage(
-                            page = destination.ordinal,
-                            animationSpec = spring(
-                                dampingRatio = 0.80f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        )
+                    if (destination != selectedDestination) {
+                        navController.navigate(targetRoute) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)

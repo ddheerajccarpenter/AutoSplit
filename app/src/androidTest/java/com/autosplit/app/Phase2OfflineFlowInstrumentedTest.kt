@@ -2,6 +2,7 @@ package com.autosplit.app
 
 import android.Manifest
 import android.os.Build
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -20,7 +21,6 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
-import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -137,19 +137,55 @@ class Phase2OfflineFlowInstrumentedTest {
             waitForText("Overview")
             waitForText("₹100")
             composeRule.onAllNodesWithText("₹100").onFirst().assertExists()
-            composeRule.onNode(hasScrollToNodeAction())
+            composeRule.onAllNodes(hasScrollToNodeAction())
+                .onFirst()
                 .performScrollToNode(hasText("Groceries"))
-            composeRule.onNodeWithText("Groceries").performClick()
+            composeRule.onAllNodesWithText("Groceries").onFirst().performClick()
 
             // 7. Opening Groceries opens Activity Detail showing recorder, payer, and shares
             waitForText("Recorded by You")
-            composeRule.onNodeWithText("₹33.34").assertExists()
+            composeRule.onAllNodesWithText("₹33.34").onFirst().assertExists()
 
-            // 8. Navigate back from sheet and swipe horizontally onto Balances page via HorizontalPager
-            androidx.test.espresso.Espresso.pressBack()
+            // 8. Return from Activity sheet and verify Liquid Glass hold-drag-release + Android Back on nav bar
+            androidx.test.espresso.Espresso.pressBack() // close modal sheet
             composeRule.waitForIdle()
-            composeRule.onRoot().performTouchInput { swipeLeft() }
+            androidx.test.espresso.Espresso.pressBack() // Activity -> Home via Android Back
+            waitForText("Overview")
+
+            val homeCenter = composeRule.onNodeWithText("Home").fetchSemanticsNode().boundsInRoot.center
+            val activityCenter = composeRule.onNodeWithText("Activity").fetchSemanticsNode().boundsInRoot.center
+            val balancesCenter = composeRule.onNodeWithText("Balances").fetchSemanticsNode().boundsInRoot.center
+
+            // 9. Hold Home, drag slowly over Activity -> Home stays visible until release on Balances
+            composeRule.onRoot().performTouchInput {
+                down(homeCenter)
+                advanceEventTime(650L)
+                moveTo(activityCenter)
+                advanceEventTime(80L)
+            }
+            composeRule.onAllNodesWithText("Overview").onFirst().assertExists()
+            composeRule.onRoot().performTouchInput {
+                moveTo(balancesCenter)
+                advanceEventTime(80L)
+                up()
+            }
             waitForText("Owed to you")
+
+            // 10. Drag Balances -> Home, reverse halfway, release on Activity -> Activity opens
+            composeRule.onRoot().performTouchInput {
+                down(balancesCenter)
+                advanceEventTime(650L)
+                moveTo(homeCenter)
+                advanceEventTime(80L)
+                moveTo(activityCenter)
+                advanceEventTime(80L)
+                up()
+            }
+            waitForText("Chronological record of shared purchases and repayments")
+
+            // 11. Android Back from Activity returns cleanly to Home
+            androidx.test.espresso.Espresso.pressBack()
+            waitForText("Overview")
         }
     }
 }
