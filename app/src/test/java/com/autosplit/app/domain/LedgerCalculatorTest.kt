@@ -109,4 +109,60 @@ class LedgerCalculatorTest {
         assertEquals(7_500L, aOverview.roomSpendingPaise)
         assertEquals(500L, aOverview.mySharePaise)
     }
+
+    @Test
+    fun release1_multiPayerItemisedBalance_and_debtSimplificationPreserveNetBalances() {
+        // Quick ₹90 milk bought by A for three -> A's share ₹30, A should receive ₹60
+        val milk = ExpenseRecord(
+            id = "e-milk",
+            clientOperationId = "op-milk",
+            householdId = "h1",
+            description = "Milk",
+            amountPaise = 9_000L,
+            payerId = "A",
+            recordedById = "A",
+            purchaseDateIso = "2026-12-05",
+            participantShares = mapOf("A" to 3_000L, "B" to 3_000L, "C" to 3_000L),
+            createdAtMillis = 1000L,
+            syncStatus = SyncStatus.SYNCED
+        )
+        val balMilkA = LedgerCalculator.computeBalances(members, "A", listOf(milk), emptyList())
+        assertEquals(6_000L, balMilkA.owedToYou.sumOf { it.amountPaise })
+
+        // Itemised: A ₹180, B ₹120, C excluded, +₹30 delivery -> shares ₹198, ₹132; A pays ₹200, B pays ₹130 -> B owes A ₹2
+        val itemised = ExpenseRecord(
+            id = "e-item",
+            clientOperationId = "op-item",
+            householdId = "h1",
+            description = "Swiggy",
+            amountPaise = 33_000L,
+            payerId = "A",
+            recordedById = "A",
+            purchaseDateIso = "2026-12-05",
+            participantShares = mapOf("A" to 19_800L, "B" to 13_200L),
+            payerContributions = mapOf("A" to 20_000L, "B" to 13_000L),
+            createdAtMillis = 2000L,
+            syncStatus = SyncStatus.SYNCED
+        )
+        val balB = LedgerCalculator.computeBalances(members, "B", listOf(itemised), emptyList())
+        assertEquals("A", balB.youOwe.single().member.id)
+        assertEquals(200L, balB.youOwe.single().amountPaise)
+
+        // Debt simplification across 3-way chain: A->B ₹100, B->C ₹100 => simplified A->C ₹100 (1 transfer vs 2)
+        val chain1 = ExpenseRecord(
+            id = "c1", clientOperationId = "oc1", householdId = "h1", description = "E1",
+            amountPaise = 20_000L, payerId = "B", recordedById = "B", purchaseDateIso = "2026-12-05",
+            participantShares = mapOf("A" to 10_000L, "B" to 10_000L), createdAtMillis = 1L, syncStatus = SyncStatus.SYNCED
+        )
+        val chain2 = ExpenseRecord(
+            id = "c2", clientOperationId = "oc2", householdId = "h1", description = "E2",
+            amountPaise = 20_000L, payerId = "C", recordedById = "C", purchaseDateIso = "2026-12-05",
+            participantShares = mapOf("B" to 10_000L, "C" to 10_000L), createdAtMillis = 2L, syncStatus = SyncStatus.SYNCED
+        )
+        val simplified = LedgerCalculator.computeSimplifiedDebts(members, listOf(chain1, chain2), emptyList())
+        assertEquals(1, simplified.size)
+        assertEquals("A", simplified.single().fromMember.id)
+        assertEquals("C", simplified.single().toMember.id)
+        assertEquals(10_000L, simplified.single().amountPaise)
+    }
 }

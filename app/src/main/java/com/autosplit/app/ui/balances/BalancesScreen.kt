@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +67,9 @@ import com.autosplit.app.core.ui.FaIcon
 import com.autosplit.app.core.ui.FaSolidIcon
 import com.autosplit.app.core.ui.LedgerErrorCard
 import com.autosplit.app.core.ui.SpringButton
+import com.autosplit.app.core.ui.SpringFilterChip
 import com.autosplit.app.core.ui.SpringOutlinedButton
+import com.autosplit.app.core.ui.SpringSegmentedControl
 import com.autosplit.app.core.ui.SyncStatusBadge
 import com.autosplit.app.data.remote.CashfreeOrderSession
 import com.autosplit.app.data.remote.RemoteResult
@@ -74,10 +77,12 @@ import com.autosplit.app.domain.LedgerCalculator
 import com.autosplit.app.domain.model.LoadState
 import com.autosplit.app.domain.model.Member
 import com.autosplit.app.domain.model.MemberBalance
+import com.autosplit.app.domain.model.PaymentProvider
 import com.autosplit.app.domain.model.RepaymentConfirmationStatus
 import com.autosplit.app.domain.model.RepaymentRecord
 import com.autosplit.app.domain.model.SyncStatus
 import com.autosplit.app.ui.BalancesUiData
+import com.autosplit.app.ui.home.formatShortTimestamp
 import com.autosplit.app.ui.theme.AutoSplitSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,8 +100,9 @@ fun BalancesScreen(
         clientOperationId: String,
         toMemberId: String,
         amountPaise: Long,
-        externalReference: String?
-    ) -> Result<Boolean> = { _, _, _, _, _, _ -> Result.success(true) },
+        externalReference: String?,
+        paymentProvider: PaymentProvider
+    ) -> Result<Boolean> = { _, _, _, _, _, _, _ -> Result.success(true) },
     onConfirmSettlementReceipt: suspend (
         householdId: String,
         signedInMemberId: String,
@@ -112,15 +118,18 @@ fun BalancesScreen(
     ) -> RemoteResult<CashfreeOrderSession> = { _, _, _, _, _ ->
         RemoteResult.Failure(com.autosplit.app.data.remote.RemoteFailureReason.NOT_CONFIGURED, "Cashfree not configured")
     },
+    onOpenExpenseDetail: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var simplifyEnabled by rememberSaveable { mutableStateOf(false) }
     var activeCounterparty by remember { mutableStateOf<Member?>(null) }
     var settlementClientOpId by remember { mutableStateOf<String?>(null) }
     var settlementAmountInput by remember { mutableStateOf("") }
     var externalReferenceInput by remember { mutableStateOf("") }
+    var selectedProvider by remember { mutableStateOf(PaymentProvider.UPI_MANUAL) }
     var settlementBusy by remember { mutableStateOf(false) }
     var settlementError by remember { mutableStateOf<String?>(null) }
     var upiStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -134,6 +143,7 @@ fun BalancesScreen(
             ""
         }
         externalReferenceInput = ""
+        selectedProvider = PaymentProvider.UPI_MANUAL
         settlementError = null
         upiStatusMessage = null
     }
@@ -157,12 +167,26 @@ fun BalancesScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item(key = "balances_header") {
-                Text(
-                    text = "Balances",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Balances",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    if (balancesState is LoadState.Ready && !balancesState.data.summary.isEmpty) {
+                        SpringFilterChip(
+                            label = if (simplifyEnabled) "Simplified plan" else "Simplify debts",
+                            selected = simplifyEnabled,
+                            onClick = { simplifyEnabled = !simplifyEnabled }
+                        )
+                    }
+                }
             }
 
             when (balancesState) {
@@ -198,6 +222,72 @@ fun BalancesScreen(
                     val summary = data.summary
                     val totalYouOwe = summary.youOwe.sumOf { it.amountPaise }
                     val totalOwedToYou = summary.owedToYou.sumOf { it.amountPaise }
+
+                    if (simplifyEnabled && summary.simplifiedTransfers.isNotEmpty()) {
+                        item(key = "simplified_plan") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Suggested settlement plan (${summary.simplifiedTransfers.size} transfer${if (summary.simplifiedTransfers.size == 1) "" else "s"})",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Preserves everyone's exact net balance and purchase history while reducing transfers.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    summary.simplifiedTransfers.forEach { t ->
+                                        val fromLabel = if (t.fromMember.id == data.signedInMember.id) "You" else t.fromMember.displayName
+                                        val toLabel = if (t.toMember.id == data.signedInMember.id) "You" else t.toMember.displayName
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .elasticClickable(
+                                                    weight = PressWeight.LIGHT,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                ) {
+                                                    if (t.fromMember.id == data.signedInMember.id) {
+                                                        openCounterpartySheet(t.toMember, t.amountPaise)
+                                                    } else if (t.toMember.id == data.signedInMember.id) {
+                                                        openCounterpartySheet(t.fromMember, null)
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "$fromLabel → $toLabel",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                                                )
+                                                Text(
+                                                    text = PaiseMath.formatPaiseToRupees(t.amountPaise),
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     item(key = "summary_you_owe") {
                         BalanceSummaryCard(
@@ -363,8 +453,8 @@ fun BalancesScreen(
                     }
                 }
 
-                // Contributing purchases
-                if (detail.contributingPurchases.isNotEmpty()) {
+                // Why this amount? Linked expenses + confirmed repayments breakdown
+                if (detail.contributingPurchases.isNotEmpty() || detail.confirmedRepayments.isNotEmpty()) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -376,14 +466,24 @@ fun BalancesScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Contributing purchases",
+                                text = "Why this amount?",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                             )
                             detail.contributingPurchases.forEachIndexed { idx, item ->
                                 if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .elasticClickable(
+                                            weight = PressWeight.LIGHT,
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            activeCounterparty = null
+                                            onOpenExpenseDetail(item.expense.id)
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -391,7 +491,7 @@ fun BalancesScreen(
                                             style = MaterialTheme.typography.bodyMedium
                                         )
                                         Text(
-                                            text = item.expense.purchaseDateIso,
+                                            text = "${item.expense.purchaseDateIso} · Bill ${PaiseMath.formatPaiseToRupees(item.expense.amountPaise)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -402,8 +502,41 @@ fun BalancesScreen(
                                         } else {
                                             PaiseMath.formatPaiseToRupees(item.netImpactOnMePaise)
                                         },
-                                        style = MaterialTheme.typography.titleSmall
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (item.netImpactOnMePaise >= 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                                     )
+                                }
+                            }
+                            if (detail.confirmedRepayments.isNotEmpty()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text(
+                                    text = "Confirmed transfers",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                detail.confirmedRepayments.forEach { rep ->
+                                    val isOutgoing = rep.fromMemberId == readyData.signedInMember.id
+                                    val method = if (rep.paymentProvider == PaymentProvider.CASH) "Cash" else "UPI"
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isOutgoing) "You paid ($method)" else "${targetMember.displayName} paid ($method)",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                            Text(
+                                                text = formatShortTimestamp(rep.createdAtMillis),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isOutgoing) "+${PaiseMath.formatPaiseToRupees(rep.amountPaise)}" else "-${PaiseMath.formatPaiseToRupees(rep.amountPaise)}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -445,55 +578,66 @@ fun BalancesScreen(
                         else -> null
                     }
 
-                    // Recipient saved UPI ID / QR
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                    SpringSegmentedControl(
+                        options = listOf(PaymentProvider.UPI_MANUAL, PaymentProvider.CASH),
+                        selectedOption = selectedProvider,
+                        optionLabel = { p -> if (p == PaymentProvider.CASH) "Cash" else "UPI" },
+                        onSelectOption = { selectedProvider = it },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    )
+
+                    if (selectedProvider == PaymentProvider.UPI_MANUAL) {
+                        // Recipient saved UPI ID / QR
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
-                            Text(
-                                text = "${targetMember.displayName}'s UPI details",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            val savedUpi = targetMember.upiId
-                            if (!savedUpi.isNullOrBlank()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = savedUpi,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    SpringOutlinedButton(
-                                        onClick = {
-                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cb.setPrimaryClip(ClipData.newPlainText("UPI ID", savedUpi))
-                                            upiStatusMessage = "Copied $savedUpi"
-                                        }
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "${targetMember.displayName}'s UPI details",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                val savedUpi = targetMember.upiId
+                                if (!savedUpi.isNullOrBlank()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("Copy UPI ID")
+                                        Text(
+                                            text = savedUpi,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        SpringOutlinedButton(
+                                            onClick = {
+                                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cb.setPrimaryClip(ClipData.newPlainText("UPI ID", savedUpi))
+                                                upiStatusMessage = "Copied $savedUpi"
+                                            }
+                                        ) {
+                                            Text("Copy UPI ID")
+                                        }
                                     }
+                                } else {
+                                    Text(
+                                        text = "${targetMember.displayName} has not added a UPI ID yet. Ask them to add it in Account & payment.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                            } else {
-                                Text(
-                                    text = "${targetMember.displayName} has not added a UPI ID yet. Ask them to add it in Account & payment.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (!targetMember.qrStoragePath.isNullOrBlank()) {
-                                Text(
-                                    text = "Saved receive QR: ${targetMember.qrStoragePath} (enter amount manually if reusable QR)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (!targetMember.qrStoragePath.isNullOrBlank()) {
+                                    Text(
+                                        text = "Saved receive QR: ${targetMember.qrStoragePath} (enter amount manually if reusable QR)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -541,7 +685,7 @@ fun BalancesScreen(
 
                     val validRepayPaise = if (amountError == null) parsedRepayPaise else null
 
-                    if (!targetMember.upiId.isNullOrBlank() && validRepayPaise != null) {
+                    if (selectedProvider == PaymentProvider.UPI_MANUAL && !targetMember.upiId.isNullOrBlank() && validRepayPaise != null) {
                         SpringOutlinedButton(
                             onClick = {
                                 val rupeesStr = BigDecimal(validRepayPaise)
@@ -587,7 +731,8 @@ fun BalancesScreen(
                                     opId,
                                     targetMember.id,
                                     amount,
-                                    externalReferenceInput
+                                    externalReferenceInput,
+                                    selectedProvider
                                 )
                                 res.onSuccess {
                                     activeCounterparty = null
@@ -608,7 +753,11 @@ fun BalancesScreen(
                         FaIcon(icon = FaSolidIcon.CHECK, contentDescription = null, size = 14.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (settlementBusy) "Submitting…" else "I've paid",
+                            text = when {
+                                settlementBusy -> "Submitting…"
+                                selectedProvider == PaymentProvider.CASH -> "I paid cash"
+                                else -> "I've paid"
+                            },
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

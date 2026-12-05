@@ -72,6 +72,7 @@ fun HomeScreen(
     onDismissSyncBanner: () -> Unit,
     onSignInAgain: () -> Unit = {},
     onOpenAccount: () -> Unit = {},
+    onOpenBills: () -> Unit = {},
     onOpenExpenseDetail: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -115,21 +116,19 @@ fun HomeScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (BuildConfig.IS_DEBUG_BUILD) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                ) {
-                                    Text(
-                                        text = "DEBUG",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            PressIconButton(
+                                onClick = onOpenBills,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                FaIcon(
+                                    icon = FaSolidIcon.BUILDING,
+                                    contentDescription = "Bills and monthly rent",
+                                    size = 14.dp,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             PressIconButton(
                                 onClick = onRetry,
                                 modifier = Modifier.size(44.dp)
@@ -444,9 +443,16 @@ private fun RecentExpenseRow(
     signedInMemberId: String,
     onClick: () -> Unit
 ) {
-    val payerName = membersById[expense.payerId]?.let {
-        if (it.id == signedInMemberId) "${it.displayName} (You)" else it.displayName
-    } ?: "Former member (${expense.payerId.take(4)})"
+    val contrib = expense.effectivePayerContributions()
+    val payerName = if (contrib.size > 1) {
+        contrib.keys.sorted().joinToString(" & ") { uid ->
+            membersById[uid]?.let { if (it.id == signedInMemberId) "You" else it.displayName } ?: "Member"
+        }
+    } else {
+        membersById[expense.payerId]?.let {
+            if (it.id == signedInMemberId) "${it.displayName} (You)" else it.displayName
+        } ?: "Former member (${expense.payerId.take(4)})"
+    }
     val myShare = expense.participantShares[signedInMemberId] ?: 0L
 
     Surface(

@@ -4,6 +4,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -45,16 +46,20 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.autosplit.app.SharedCapturePayload
 import com.autosplit.app.core.motion.AutoSplitMotion
 import com.autosplit.app.core.motion.RememberForegroundShakeDetector
 import com.autosplit.app.core.motion.rememberReducedMotionEnabled
 import com.autosplit.app.data.repository.AutoSplitRepository
+import com.autosplit.app.domain.model.ImportedDraftRecord
 import com.autosplit.app.ui.AutoSplitViewModel
 import com.autosplit.app.ui.account.AccountScreen
 import com.autosplit.app.ui.activity.ActivityScreen
 import com.autosplit.app.ui.activity.PurchaseDetailScreen
 import com.autosplit.app.ui.addexpense.AddExpenseScreen
 import com.autosplit.app.ui.balances.BalancesScreen
+import com.autosplit.app.ui.bills.BillsScreen
+import com.autosplit.app.ui.capture.ImportsScreen
 import com.autosplit.app.ui.home.HomeScreen
 import com.autosplit.app.ui.onboarding.OnboardingScreen
 import com.autosplit.app.ui.theme.AutoSplitSpacing
@@ -63,6 +68,8 @@ private const val ROUTE_ADD_EXPENSE = "add_expense?focusAmount={focusAmount}"
 private const val ROUTE_EDIT_EXPENSE = "edit_expense/{expenseId}"
 private const val ROUTE_PURCHASE_DETAIL = "purchase_detail/{expenseId}"
 private const val ROUTE_ACCOUNT = "account"
+private const val ROUTE_BILLS = "bills"
+private const val ROUTE_IMPORTS = "imports"
 
 private fun topLevelIndex(route: String?): Int? {
     return TopLevelDestination.entries.firstOrNull { it.route == route }?.ordinal
@@ -72,7 +79,9 @@ private fun topLevelIndex(route: String?): Int? {
 fun AutoSplitAppRoot(
     repository: AutoSplitRepository,
     viewModel: AutoSplitViewModel,
-    shortcutAddExpenseTrigger: Int = 0
+    shortcutAddExpenseTrigger: Int = 0,
+    sharedCapturePayload: SharedCapturePayload? = null,
+    onConsumeSharedPayload: () -> Unit = {}
 ) {
     val session by viewModel.sessionState.collectAsStateWithLifecycle()
 
@@ -92,7 +101,9 @@ fun AutoSplitAppRoot(
                 } else {
                     AuthenticatedShell(
                         viewModel = viewModel,
-                        shortcutAddExpenseTrigger = shortcutAddExpenseTrigger
+                        shortcutAddExpenseTrigger = shortcutAddExpenseTrigger,
+                        sharedCapturePayload = sharedCapturePayload,
+                        onConsumeSharedPayload = onConsumeSharedPayload
                     )
                 }
             }
@@ -121,7 +132,9 @@ private fun ScreenDestinationFrame(
 @Composable
 private fun AuthenticatedShell(
     viewModel: AutoSplitViewModel,
-    shortcutAddExpenseTrigger: Int = 0
+    shortcutAddExpenseTrigger: Int = 0,
+    sharedCapturePayload: SharedCapturePayload? = null,
+    onConsumeSharedPayload: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -138,6 +151,14 @@ private fun AuthenticatedShell(
     val balancesState by viewModel.balancesState.collectAsStateWithLifecycle()
     val ledgerState by viewModel.ledgerState.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    val privateInbox by viewModel.privateInboxState.collectAsStateWithLifecycle()
+    val automationRules by viewModel.automationRulesState.collectAsStateWithLifecycle()
+
+    var pendingDraftForExpense by remember { mutableStateOf<ImportedDraftRecord?>(null) }
+    var pendingSharedTextForAdd by remember { mutableStateOf<String?>(null) }
+    var pendingSharedImageForAdd by remember { mutableStateOf<Uri?>(null) }
+    var pendingFileUriForImports by remember { mutableStateOf<Uri?>(null) }
+    var pendingSharedTextForImports by remember { mutableStateOf<String?>(null) }
 
     var shakePulseTrigger by remember { mutableIntStateOf(0) }
     var lastHandledShortcutTrigger by remember { mutableIntStateOf(0) }
@@ -181,6 +202,24 @@ private fun AuthenticatedShell(
         }
     }
 
+    LaunchedEffect(sharedCapturePayload?.id) {
+        val payload = sharedCapturePayload ?: return@LaunchedEffect
+        val mime = payload.mimeType.orEmpty().lowercase()
+        val uriStr = payload.streamUri?.toString().orEmpty().lowercase()
+        val isDocumentForImports = mime.contains("pdf") || mime.contains("csv") || mime.contains("html") ||
+            uriStr.endsWith(".pdf") || uriStr.endsWith(".csv") || uriStr.endsWith(".html")
+        if (isDocumentForImports) {
+            pendingFileUriForImports = payload.streamUri
+            pendingSharedTextForImports = payload.text
+            navController.navigate(ROUTE_IMPORTS) { launchSingleTop = true }
+        } else {
+            pendingSharedTextForAdd = payload.text
+            pendingSharedImageForAdd = payload.streamUri
+            navController.navigate("add_expense?focusAmount=false") { launchSingleTop = true }
+        }
+        onConsumeSharedPayload()
+    }
+
     // Hardware shake shortcut opens one blank Add Expense form while visible; preserves open drafts
     RememberForegroundShakeDetector(
         enabled = session?.shakeToAddEnabled ?: true,
@@ -204,7 +243,8 @@ private fun AuthenticatedShell(
                         viewModel.refreshHomeForCurrentPeriod()
                     } else if (currentRoute == TopLevelDestination.ACTIVITY.route ||
                         currentRoute == TopLevelDestination.BALANCES.route ||
-                        currentRoute == ROUTE_ACCOUNT
+                        currentRoute == ROUTE_ACCOUNT ||
+                        currentRoute == ROUTE_BILLS
                     ) {
                         viewModel.retrySyncOrLoad()
                     }
@@ -328,6 +368,9 @@ private fun AuthenticatedShell(
                         onOpenAccount = {
                             navController.navigate(ROUTE_ACCOUNT) { launchSingleTop = true }
                         },
+                        onOpenBills = {
+                            navController.navigate(ROUTE_BILLS) { launchSingleTop = true }
+                        },
                         onOpenExpenseDetail = { expenseId ->
                             navController.navigate("purchase_detail/$expenseId") { launchSingleTop = true }
                         }
@@ -365,9 +408,14 @@ private fun AuthenticatedShell(
                     BalancesScreen(
                         balancesState = balancesState,
                         onRetry = viewModel::retrySyncOrLoad,
-                        onReportUpiSettlementPaid = viewModel::reportUpiSettlementPaid,
+                        onReportUpiSettlementPaid = { hId, mId, opId, toId, amt, ref, provider ->
+                            viewModel.reportUpiSettlementPaid(hId, mId, opId, toId, amt, ref, provider)
+                        },
                         onConfirmSettlementReceipt = viewModel::confirmSettlementReceipt,
-                        onStartCashfreeSettlement = viewModel::startCashfreeSettlement
+                        onStartCashfreeSettlement = viewModel::startCashfreeSettlement,
+                        onOpenExpenseDetail = { expenseId ->
+                            navController.navigate("purchase_detail/$expenseId") { launchSingleTop = true }
+                        }
                     )
                 }
             }
@@ -432,7 +480,46 @@ private fun AuthenticatedShell(
                         shakePulseTrigger = shakePulseTrigger,
                         onBack = ::popBackOnce,
                         onRetryLoad = viewModel::retrySyncOrLoad,
-                        onSaveExpense = viewModel::saveExpense,
+                        onSaveExpense = { hId, mId, opId, desc, amt, pId, date, parts ->
+                            viewModel.saveExpense(hId, mId, opId, desc, amt, pId, date, parts)
+                        },
+                        onSaveExpenseDetailed = { hId, mId, opId, desc, amt, pId, date, parts, mode, customShares, payers, details, cat, merch, note, evidenceRefs ->
+                            viewModel.saveExpense(
+                                householdId = hId,
+                                signedInMemberId = mId,
+                                clientOperationId = opId,
+                                description = desc,
+                                amountPaise = amt,
+                                payerId = pId,
+                                purchaseDateIso = date,
+                                orderedParticipantIds = parts,
+                                splitMode = mode,
+                                customShares = customShares,
+                                payerContributions = payers,
+                                splitDetails = details,
+                                category = cat,
+                                merchant = merch,
+                                notes = note,
+                                evidenceRefs = evidenceRefs
+                            )
+                        },
+                        onSaveSplitRule = viewModel::saveSplitRule,
+                        onDeleteSplitRule = viewModel::deleteSplitRule,
+                        initialImportedDraft = pendingDraftForExpense,
+                        initialSharedText = pendingSharedTextForAdd,
+                        initialSharedImageUri = pendingSharedImageForAdd,
+                        onConsumeInitialCapture = {
+                            pendingDraftForExpense = null
+                            pendingSharedTextForAdd = null
+                            pendingSharedImageForAdd = null
+                        },
+                        onOpenImports = {
+                            navController.navigate(ROUTE_IMPORTS) { launchSingleTop = true }
+                        },
+                        onSaveToPrivateInbox = viewModel::saveImportedDraftToPrivateInbox,
+                        onLinkEvidenceToExpense = viewModel::linkEvidenceToExistingExpense,
+                        onMarkDraftShared = viewModel::markDraftShared,
+                        onReportRepaymentFromCapture = viewModel::reportUpiSettlementPaid,
                         onSaved = ::popBackOnce
                     )
                 }
@@ -449,8 +536,33 @@ private fun AuthenticatedShell(
                         editingExpenseId = expenseId,
                         onBack = ::popBackOnce,
                         onRetryLoad = viewModel::retrySyncOrLoad,
-                        onSaveExpense = viewModel::saveExpense,
-                        onEditExpense = viewModel::editExpense,
+                        onSaveExpense = { hId, mId, opId, desc, amt, pId, date, parts ->
+                            viewModel.saveExpense(hId, mId, opId, desc, amt, pId, date, parts)
+                        },
+                        onEditExpense = { hId, mId, eId, desc, amt, pId, date, parts ->
+                            viewModel.editExpense(hId, mId, eId, desc, amt, pId, date, parts)
+                        },
+                        onEditExpenseDetailed = { hId, mId, eId, desc, amt, pId, date, parts, mode, customShares, payers, details, cat, merch, note ->
+                            viewModel.editExpense(
+                                householdId = hId,
+                                signedInMemberId = mId,
+                                expenseId = eId,
+                                newDescription = desc,
+                                newAmountPaise = amt,
+                                newPayerId = pId,
+                                newPurchaseDateIso = date,
+                                orderedParticipantIds = parts,
+                                splitMode = mode,
+                                customShares = customShares,
+                                payerContributions = payers,
+                                splitDetails = details,
+                                category = cat,
+                                merchant = merch,
+                                notes = note
+                            )
+                        },
+                        onSaveSplitRule = viewModel::saveSplitRule,
+                        onDeleteSplitRule = viewModel::deleteSplitRule,
                         onDeleteExpense = viewModel::deleteExpense,
                         onSaved = ::popBackOnce,
                         onDeleted = { popPastDeletedExpense(expenseId) }
@@ -474,10 +586,59 @@ private fun AuthenticatedShell(
                         onToggleShakeToAdd = viewModel::setShakeToAddEnabled,
                         onSelectDarkTheme = viewModel::setDarkTheme,
                         onMarkMyRentPaid = viewModel::markMyRentPaid,
+                        onOpenBills = {
+                            navController.navigate(ROUTE_BILLS) { launchSingleTop = true }
+                        },
+                        onOpenImports = {
+                            navController.navigate(ROUTE_IMPORTS) { launchSingleTop = true }
+                        },
                         onChangePassword = viewModel::changePassword,
                         onCheckForUpdate = viewModel::checkForUpdate,
                         onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
                         onSignOut = viewModel::signOut
+                    )
+                }
+            }
+
+            composable(route = ROUTE_BILLS) {
+                LaunchedEffect(Unit) {
+                    viewModel.retrySyncOrLoad()
+                }
+                ScreenDestinationFrame {
+                    BillsScreen(
+                        ledgerState = ledgerState,
+                        onBack = ::popBackOnce,
+                        onRetryLoad = viewModel::retrySyncOrLoad,
+                        onMarkMyRentPaid = viewModel::markMyRentPaid
+                    )
+                }
+            }
+
+            composable(route = ROUTE_IMPORTS) {
+                ScreenDestinationFrame {
+                    ImportsScreen(
+                        ledgerState = ledgerState,
+                        privateInbox = privateInbox,
+                        automationRules = automationRules,
+                        initialFileUri = pendingFileUriForImports,
+                        initialSharedText = pendingSharedTextForImports,
+                        onConsumeInitialPayload = {
+                            pendingFileUriForImports = null
+                            pendingSharedTextForImports = null
+                        },
+                        onBack = ::popBackOnce,
+                        onPromoteDraftToExpense = { draft ->
+                            pendingDraftForExpense = draft
+                            navController.navigate("add_expense?focusAmount=false") { launchSingleTop = true }
+                        },
+                        onSaveStatementRows = viewModel::saveStatementRowsToPrivateInbox,
+                        onSaveSingleDraft = viewModel::saveImportedDraftToPrivateInbox,
+                        onLinkEvidenceToExpense = viewModel::linkEvidenceToExistingExpense,
+                        onDismissDraft = viewModel::dismissImportedDraft,
+                        onSaveAutomationRule = viewModel::saveAutomationRule,
+                        onToggleAutomationRule = viewModel::toggleAutomationRule,
+                        onUndoAutomationRule = viewModel::undoAutomationRule,
+                        onDeleteAutomationRule = viewModel::deleteAutomationRule
                     )
                 }
             }

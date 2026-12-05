@@ -10,23 +10,31 @@ import {
 } from '@zakisheriff/liquid-glass';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 import {
+  allocateProportionalPaise,
   computeBalances,
+  computeExpensePairwiseEdges,
+  computeItemisedSharesInPaise,
   createSaveAttempt,
   dateRangeForPeriod,
   formatMemberLabel,
   formatPaiseToRupees,
   localTodayIso,
+  parseNonNegativeRupeesToPaise,
   parseRupeesToPaise,
   sortActivityNewestFirst,
+  splitByPercentagesInPaise,
+  splitByWeightsInPaise,
   splitEquallyInPaise,
+  type ExpenseLineItem,
   type ExpenseRecord,
   type ExpenseSaveAttempt,
   type Member,
   type SettlementRecord,
-  type SpendingPeriod
+  type SpendingPeriod,
+  type SplitMode
 } from './lib/paise';
 
-type Tab = 'home' | 'activity' | 'balances' | 'add' | 'account';
+type Tab = 'home' | 'activity' | 'balances' | 'add' | 'account' | 'bills';
 
 interface HouseholdInfo {
   id: string;
@@ -46,7 +54,7 @@ export function App() {
   const [authInfo, setAuthInfo] = useState<string | null>(null);
 
   const [tab, setTab] = useState<Tab>('home');
-  const [period, setPeriod] = useState<SpendingPeriod>('MONTH');
+  const [period, setPeriod] = useState<SpendingPeriod>('DAY');
   const [periodOffset, setPeriodOffset] = useState(0);
 
   const [loadingLedger, setLoadingLedger] = useState(false);
@@ -65,6 +73,24 @@ export function App() {
   const [payerId, setPayerId] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(() => localTodayIso());
   const [participantIds, setParticipantIds] = useState<string[]>([]);
+  const [splitOptionsOpen, setSplitOptionsOpen] = useState(false);
+  const [splitMode, setSplitMode] = useState<SplitMode>('EQUAL');
+  const [exactInputs, setExactInputs] = useState<Record<string, string>>({});
+  const [percentInputs, setPercentInputs] = useState<Record<string, string>>({});
+  const [weightInputs, setWeightInputs] = useState<Record<string, string>>({});
+  const [lineItems, setLineItems] = useState<Array<{ id: string; name: string; price: string; assigned: string[] }>>([
+    { id: 'item-1', name: '', price: '', assigned: [] }
+  ]);
+  const [taxInput, setTaxInput] = useState('');
+  const [deliveryInput, setDeliveryInput] = useState('');
+  const [tipInput, setTipInput] = useState('');
+  const [discountInput, setDiscountInput] = useState('');
+  const [multiPayer, setMultiPayer] = useState(false);
+  const [payerAmounts, setPayerAmounts] = useState<Record<string, string>>({});
+  const [category, setCategory] = useState('General');
+  const [notes, setNotes] = useState('');
+  const [simplifyDebts, setSimplifyDebts] = useState(false);
+  const [whyMember, setWhyMember] = useState<Member | null>(null);
   const [saveAttempt, setSaveAttempt] = useState<ExpenseSaveAttempt>(() => createSaveAttempt());
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savingExpense, setSavingExpense] = useState(false);
@@ -148,21 +174,34 @@ export function App() {
       setMyUpiId((payMap.get(uid) as string | undefined) ?? '');
 
       setExpenses(
-        (expRes.data ?? []).map((e: any) => ({
-          id: e.id,
-          clientOperationId: e.client_operation_id,
-          householdId: e.household_id,
-          description: e.description,
-          amountPaise: e.amount_paise,
-          payerId: e.payer_user_id,
-          recordedById: e.recorded_by_user_id,
-          purchaseDateIso: e.purchase_date,
-          participantShares: Object.fromEntries(
-            (e.expense_shares ?? []).map((s: any) => [s.user_id, s.share_paise])
-          ),
-          version: e.version,
-          createdAt: e.created_at
-        }))
+        (expRes.data ?? []).map((e: any) => {
+          const contribsRaw = Array.isArray(e.payer_contributions_json) ? e.payer_contributions_json : [];
+          const payerContributions: Record<string, number> = {};
+          for (const c of contribsRaw) {
+            if (c?.user_id && c?.paid_paise > 0) payerContributions[c.user_id] = c.paid_paise;
+          }
+          return {
+            id: e.id,
+            clientOperationId: e.client_operation_id,
+            householdId: e.household_id,
+            description: e.description,
+            amountPaise: e.amount_paise,
+            payerId: e.payer_user_id,
+            recordedById: e.recorded_by_user_id,
+            purchaseDateIso: e.purchase_date,
+            participantShares: Object.fromEntries(
+              (e.expense_shares ?? []).map((s: any) => [s.user_id, s.share_paise])
+            ),
+            payerContributions,
+            splitMode: (e.split_mode as SplitMode) ?? 'EQUAL',
+            splitDetails: e.split_details_json ?? null,
+            category: e.category ?? 'General',
+            merchant: e.merchant ?? null,
+            notes: e.notes ?? null,
+            version: e.version,
+            createdAt: e.created_at
+          };
+        })
       );
 
       setSettlements(
@@ -174,6 +213,7 @@ export function App() {
           toUserId: s.to_user_id,
           amountPaise: s.amount_paise,
           status: s.status,
+          paymentProvider: s.payment_provider,
           externalReference: s.external_reference,
           createdAt: s.created_at
         }))
@@ -277,7 +317,7 @@ export function App() {
   );
 
   const balances = useMemo(() => {
-    if (!session) return { youOwe: [], owedToYou: [], pendingSettlements: [] };
+    if (!session) return { youOwe: [], owedToYou: [], pendingSettlements: [], simplifiedTransfers: [] };
     return computeBalances(members, session.user.id, expenses, settlements);
   }, [members, session, expenses, settlements]);
 
@@ -354,14 +394,93 @@ export function App() {
     );
   }
 
-  const parsedAddPaise = parseRupeesToPaise(amountInput);
-  const addShares =
-    parsedAddPaise && participantIds.length > 0
-      ? splitEquallyInPaise(
-          parsedAddPaise,
-          members.filter((m) => participantIds.includes(m.id)).map((m) => m.id)
-        )
-      : null;
+  const itemisedPreview = useMemo(() => {
+    if (splitMode !== 'ITEMISED') return null;
+    try {
+      const items: ExpenseLineItem[] = lineItems.map((li) => {
+        const p = parseRupeesToPaise(li.price);
+        if (!p || li.assigned.length === 0) throw new Error('incomplete');
+        return {
+          id: li.id,
+          name: li.name.trim() || 'Item',
+          quantity: 1,
+          lineTotalPaise: p,
+          memberWeights: Object.fromEntries(li.assigned.map((id) => [id, 1]))
+        };
+      });
+      return computeItemisedSharesInPaise(items, {
+        taxPaise: parseNonNegativeRupeesToPaise(taxInput) ?? 0,
+        deliveryPaise: parseNonNegativeRupeesToPaise(deliveryInput) ?? 0,
+        tipPaise: parseNonNegativeRupeesToPaise(tipInput) ?? 0,
+        discountPaise: parseNonNegativeRupeesToPaise(discountInput) ?? 0
+      });
+    } catch {
+      return null;
+    }
+  }, [splitMode, lineItems, taxInput, deliveryInput, tipInput, discountInput]);
+
+  const parsedAddPaise =
+    splitMode === 'ITEMISED' && itemisedPreview
+      ? itemisedPreview.grandTotalPaise
+      : parseRupeesToPaise(amountInput);
+
+  const addShares = useMemo(() => {
+    if (!parsedAddPaise) return null;
+    const active = members.filter((m) => participantIds.includes(m.id)).map((m) => m.id);
+    if (splitMode === 'EQUAL') {
+      return active.length > 0 ? splitEquallyInPaise(parsedAddPaise, active) : null;
+    }
+    if (splitMode === 'EXACT') {
+      const map: Record<string, number> = {};
+      for (const id of active) {
+        const p = parseNonNegativeRupeesToPaise(exactInputs[id] ?? '');
+        if (p === null) return null;
+        if (p > 0) map[id] = p;
+      }
+      const sum = Object.values(map).reduce((a, b) => a + b, 0);
+      return sum === parsedAddPaise && Object.keys(map).length > 0 ? map : null;
+    }
+    if (splitMode === 'PERCENTAGE') {
+      const bps: Record<string, number> = {};
+      for (const id of active) {
+        const num = Number((percentInputs[id] ?? '0').trim());
+        if (!Number.isFinite(num) || num < 0) return null;
+        bps[id] = Math.round(num * 100);
+      }
+      try {
+        return splitByPercentagesInPaise(parsedAddPaise, bps);
+      } catch {
+        return null;
+      }
+    }
+    if (splitMode === 'SHARES') {
+      const weights: Record<string, number> = {};
+      for (const id of active) {
+        const num = Number((weightInputs[id] ?? '1').trim());
+        if (!Number.isFinite(num) || num < 0) return null;
+        weights[id] = Math.round(num * 100);
+      }
+      try {
+        return splitByWeightsInPaise(parsedAddPaise, weights);
+      } catch {
+        return null;
+      }
+    }
+    return itemisedPreview?.finalShares ?? null;
+  }, [parsedAddPaise, members, participantIds, splitMode, exactInputs, percentInputs, weightInputs, itemisedPreview]);
+
+  const resolvedPayerContribs = useMemo(() => {
+    if (!parsedAddPaise) return null;
+    if (!multiPayer) return payerId ? { [payerId]: parsedAddPaise } : null;
+    const map: Record<string, number> = {};
+    for (const m of members) {
+      const p = parseNonNegativeRupeesToPaise(payerAmounts[m.id] ?? '');
+      if (p === null) return null;
+      if (p > 0) map[m.id] = p;
+    }
+    const sum = Object.values(map).reduce((a, b) => a + b, 0);
+    return sum === parsedAddPaise ? map : null;
+  }, [parsedAddPaise, multiPayer, payerId, members, payerAmounts]);
 
   return (
     <div className="app-shell">
@@ -380,6 +499,10 @@ export function App() {
         <button className={`rail-item ${tab === 'balances' ? 'active' : ''}`} onClick={() => setTab('balances')}>
           <i className="fa-solid fa-scale-balanced" />
           <span>Balances</span>
+        </button>
+        <button className={`rail-item ${tab === 'bills' ? 'active' : ''}`} onClick={() => setTab('bills')}>
+          <i className="fa-solid fa-building" />
+          <span>Bills</span>
         </button>
         <button className={`rail-item ${tab === 'account' ? 'active' : ''}`} onClick={() => setTab('account')}>
           <i className="fa-solid fa-user" />
@@ -430,6 +553,9 @@ export function App() {
                 disabled={loadingLedger}
               >
                 <i className={`fa-solid fa-rotate-right ${loadingLedger ? 'fa-spin' : ''}`} />
+              </button>
+              <button className="btn btn-outline" onClick={() => setTab('bills')}>
+                <i className="fa-solid fa-building" /> Bills
               </button>
               <button className="btn btn-outline" onClick={() => setTab('account')}>
                 <i className="fa-solid fa-user" /> Account
@@ -491,46 +617,6 @@ export function App() {
                       {!hasLoadedOnce && loadingLedger ? '—' : formatPaiseToRupees(mySharePaise)}
                     </div>
                   </div>
-                </div>
-
-                <div className="card">
-                  <div className="row-between">
-                    <strong>Monthly rent</strong>
-                    <span>{rentStatus}</span>
-                  </div>
-                  <div className="row-between" style={{ marginTop: 10 }}>
-                    <span>Your rent</span>
-                    <strong>
-                      {formatPaiseToRupees(household?.monthlyRentPerPersonPaise ?? 550000)}
-                    </strong>
-                  </div>
-                  <div className="row-between" style={{ marginTop: 8 }}>
-                    <span>Room total</span>
-                    <strong>
-                      {formatPaiseToRupees(household?.monthlyRentTotalPaise ?? 1650000)}
-                    </strong>
-                  </div>
-                  {rentStatus === 'UNPAID' && household && (
-                    <button
-                      className="btn btn-tonal"
-                      style={{ width: '100%', marginTop: 12 }}
-                      onClick={async () => {
-                        const ym = localTodayIso(household.timezone).slice(0, 7);
-                        await supabase!.from('monthly_rent_status').upsert({
-                          household_id: household.id,
-                          user_id: session.user.id,
-                          year_month: ym,
-                          status: 'PAID',
-                          amount_paise: household.monthlyRentPerPersonPaise,
-                          paid_at: new Date().toISOString(),
-                          popup_dismissed: true
-                        });
-                        await loadHouseholdLedger(session);
-                      }}
-                    >
-                      Mark my rent paid
-                    </button>
-                  )}
                 </div>
               </div>
 
@@ -653,6 +739,175 @@ export function App() {
                 })}
               </div>
             </div>
+            <div className="card">
+              <div className="row-between">
+                <strong>Split options ({splitMode})</strong>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setSplitOptionsOpen((o) => !o)}
+                >
+                  {splitOptionsOpen ? 'Hide' : 'Customize'}
+                </button>
+              </div>
+              {splitOptionsOpen && (
+                <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {(['EQUAL', 'EXACT', 'PERCENTAGE', 'SHARES', 'ITEMISED'] as SplitMode[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`btn ${splitMode === m ? 'btn-tonal' : 'btn-outline'}`}
+                        onClick={() => setSplitMode(m)}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                  {splitMode === 'EXACT' &&
+                    members
+                      .filter((m) => participantIds.includes(m.id))
+                      .map((m) => (
+                        <input
+                          key={m.id}
+                          className="input"
+                          inputMode="decimal"
+                          placeholder={`${m.displayName} exact ₹`}
+                          value={exactInputs[m.id] ?? ''}
+                          onChange={(e) => setExactInputs((p) => ({ ...p, [m.id]: e.target.value }))}
+                        />
+                      ))}
+                  {splitMode === 'PERCENTAGE' &&
+                    members
+                      .filter((m) => participantIds.includes(m.id))
+                      .map((m) => (
+                        <input
+                          key={m.id}
+                          className="input"
+                          inputMode="decimal"
+                          placeholder={`${m.displayName} %`}
+                          value={percentInputs[m.id] ?? ''}
+                          onChange={(e) => setPercentInputs((p) => ({ ...p, [m.id]: e.target.value }))}
+                        />
+                      ))}
+                  {splitMode === 'SHARES' &&
+                    members
+                      .filter((m) => participantIds.includes(m.id))
+                      .map((m) => (
+                        <input
+                          key={m.id}
+                          className="input"
+                          inputMode="decimal"
+                          placeholder={`${m.displayName} shares (e.g. 1)`}
+                          value={weightInputs[m.id] ?? '1'}
+                          onChange={(e) => setWeightInputs((p) => ({ ...p, [m.id]: e.target.value }))}
+                        />
+                      ))}
+                  {splitMode === 'ITEMISED' && (
+                    <div style={{ display: 'grid', gap: 8 }}>
+                      {lineItems.map((li, idx) => (
+                        <div key={li.id} className="solid-card" style={{ display: 'grid', gap: 6 }}>
+                          <input
+                            className="input"
+                            placeholder={`Item ${idx + 1} name`}
+                            value={li.name}
+                            onChange={(e) =>
+                              setLineItems((prev) =>
+                                prev.map((x) => (x.id === li.id ? { ...x, name: e.target.value } : x))
+                              )
+                            }
+                          />
+                          <input
+                            className="input"
+                            inputMode="decimal"
+                            placeholder="Price (₹)"
+                            value={li.price}
+                            onChange={(e) =>
+                              setLineItems((prev) =>
+                                prev.map((x) => (x.id === li.id ? { ...x, price: e.target.value } : x))
+                              )
+                            }
+                          />
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {members.map((m) => {
+                              const on = li.assigned.includes(m.id);
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  className={`btn ${on ? 'btn-tonal' : 'btn-outline'}`}
+                                  onClick={() =>
+                                    setLineItems((prev) =>
+                                      prev.map((x) =>
+                                        x.id === li.id
+                                          ? {
+                                              ...x,
+                                              assigned: on
+                                                ? x.assigned.filter((id) => id !== m.id)
+                                                : [...x.assigned, m.id]
+                                            }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                >
+                                  {m.displayName}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() =>
+                          setLineItems((p) => [
+                            ...p,
+                            { id: `item-${p.length + 1}`, name: '', price: '', assigned: members.map((m) => m.id) }
+                          ])
+                        }
+                      >
+                        + Add item
+                      </button>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <input className="input" inputMode="decimal" placeholder="Tax ₹" value={taxInput} onChange={(e) => setTaxInput(e.target.value)} />
+                        <input className="input" inputMode="decimal" placeholder="Delivery ₹" value={deliveryInput} onChange={(e) => setDeliveryInput(e.target.value)} />
+                        <input className="input" inputMode="decimal" placeholder="Tip ₹" value={tipInput} onChange={(e) => setTipInput(e.target.value)} />
+                        <input className="input" inputMode="decimal" placeholder="Discount ₹" value={discountInput} onChange={(e) => setDiscountInput(e.target.value)} />
+                      </div>
+                    </div>
+                  )}
+                  <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <input type="checkbox" checked={multiPayer} onChange={(e) => setMultiPayer(e.target.checked)} />
+                    <span>Multiple payers</span>
+                  </label>
+                  {multiPayer &&
+                    members.map((m) => (
+                      <input
+                        key={m.id}
+                        className="input"
+                        inputMode="decimal"
+                        placeholder={`${m.displayName} paid ₹`}
+                        value={payerAmounts[m.id] ?? ''}
+                        onChange={(e) => setPayerAmounts((p) => ({ ...p, [m.id]: e.target.value }))}
+                      />
+                    ))}
+                  <input
+                    className="input"
+                    placeholder="Category (e.g. Groceries)"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                  />
+                  <input
+                    className="input"
+                    placeholder="Note (optional)"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
             {addShares && (
               <div className="solid-card">
                 <strong>Calculated share preview</strong>
@@ -666,31 +921,43 @@ export function App() {
             )}
             <button
               className="btn btn-primary"
-              disabled={!desc.trim() || !addShares || savingExpense}
+              disabled={!desc.trim() || !addShares || !resolvedPayerContribs || savingExpense}
               onClick={async () => {
-                if (!addShares || !parsedAddPaise) return;
+                if (!addShares || !parsedAddPaise || !resolvedPayerContribs) return;
                 setSavingExpense(true);
                 setSaveError(null);
+                const topPayer =
+                  Object.entries(resolvedPayerContribs).sort((a, b) => b[1] - a[1])[0]?.[0] ?? payerId;
+                const payerContribsPayload = Object.entries(resolvedPayerContribs).map(([user_id, paid_paise]) => ({
+                  user_id,
+                  paid_paise
+                }));
                 const { error } = await supabase!.rpc('create_expense_atomic', {
                   p_expense_id: saveAttempt.expenseId,
                   p_household_id: household.id,
                   p_client_operation_id: saveAttempt.clientOperationId,
                   p_description: desc.trim(),
                   p_amount_paise: parsedAddPaise,
-                  p_payer_user_id: payerId,
+                  p_payer_user_id: topPayer,
                   p_purchase_date: purchaseDate,
                   p_shares: Object.entries(addShares).map(([user_id, share_paise]) => ({
                     user_id,
                     share_paise
-                  }))
+                  })),
+                  p_split_mode: splitMode,
+                  p_payer_contributions: payerContribsPayload,
+                  p_category: category.trim() || 'General',
+                  p_notes: notes.trim() || null
                 });
                 setSavingExpense(false);
                 if (error) {
-                  // Keep pendingOperationId & draft intact for retry!
                   setSaveError(error.message);
                 } else {
                   setDesc('');
                   setAmountInput('');
+                  setSplitMode('EQUAL');
+                  setMultiPayer(false);
+                  setNotes('');
                   setPurchaseDate(localTodayIso(household.timezone));
                   setParticipantIds(members.map((m) => m.id));
                   setSaveAttempt(createSaveAttempt());
@@ -789,7 +1056,29 @@ export function App() {
 
       {tab === 'balances' && (
         <>
-          <h1 className="headline">Balances</h1>
+          <div className="row-between" style={{ marginBottom: 8 }}>
+            <h1 className="headline" style={{ margin: 0 }}>Balances</h1>
+            <button
+              className={`btn ${simplifyDebts ? 'btn-tonal' : 'btn-outline'}`}
+              onClick={() => setSimplifyDebts((s) => !s)}
+            >
+              {simplifyDebts ? 'Simplified plan' : 'Simplify debts'}
+            </button>
+          </div>
+          {simplifyDebts && balances.simplifiedTransfers.length > 0 && (
+            <div className="card" style={{ marginBottom: 12 }}>
+              <strong>Suggested settlement plan</strong>
+              {balances.simplifiedTransfers.map((t, i) => (
+                <div className="row-between" key={i} style={{ marginTop: 8 }}>
+                  <span>
+                    {formatMemberLabel(members, t.fromMember.id, session.user.id)} →{' '}
+                    {formatMemberLabel(members, t.toMember.id, session.user.id)}
+                  </span>
+                  <strong>{formatPaiseToRupees(t.amountPaise)}</strong>
+                </div>
+              ))}
+            </div>
+          )}
           {ledgerError ? (
             <div className="error-box">
               <div>{ledgerError}</div>
@@ -818,23 +1107,50 @@ export function App() {
                     <div style={{ fontSize: 13, color: 'var(--muted)' }}>
                       UPI: {b.member.upiId ?? 'Not added'}
                     </div>
+                    <button
+                      className="btn btn-outline"
+                      style={{ marginTop: 6, padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => setWhyMember(b.member)}
+                    >
+                      Why this amount?
+                    </button>
                   </div>
-                  <button
-                    className="btn btn-tonal"
-                    onClick={async () => {
-                      if (!household) return;
-                      await supabase!.rpc('report_settlement_atomic', {
-                        p_settlement_id: crypto.randomUUID(),
-                        p_household_id: household.id,
-                        p_client_operation_id: crypto.randomUUID(),
-                        p_to_user_id: b.member.id,
-                        p_amount_paise: b.amountPaise
-                      });
-                      await loadHouseholdLedger(session);
-                    }}
-                  >
-                    I've paid {formatPaiseToRupees(b.amountPaise)}
-                  </button>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      className="btn btn-tonal"
+                      onClick={async () => {
+                        if (!household) return;
+                        await supabase!.rpc('report_settlement_atomic', {
+                          p_settlement_id: crypto.randomUUID(),
+                          p_household_id: household.id,
+                          p_client_operation_id: crypto.randomUUID(),
+                          p_to_user_id: b.member.id,
+                          p_amount_paise: b.amountPaise,
+                          p_payment_provider: 'UPI_MANUAL'
+                        });
+                        await loadHouseholdLedger(session);
+                      }}
+                    >
+                      I've paid UPI {formatPaiseToRupees(b.amountPaise)}
+                    </button>
+                    <button
+                      className="btn btn-outline"
+                      onClick={async () => {
+                        if (!household) return;
+                        await supabase!.rpc('report_settlement_atomic', {
+                          p_settlement_id: crypto.randomUUID(),
+                          p_household_id: household.id,
+                          p_client_operation_id: crypto.randomUUID(),
+                          p_to_user_id: b.member.id,
+                          p_amount_paise: b.amountPaise,
+                          p_payment_provider: 'CASH'
+                        });
+                        await loadHouseholdLedger(session);
+                      }}
+                    >
+                      Paid cash
+                    </button>
+                  </div>
                 </div>
               ))}
 
@@ -902,6 +1218,53 @@ export function App() {
         </>
       )}
 
+      {tab === 'bills' && household && (
+        <>
+          <div className="row-between" style={{ marginBottom: 8 }}>
+            <button className="btn btn-outline" onClick={() => setTab('home')}>
+              <i className="fa-solid fa-arrow-left" /> Back
+            </button>
+            <span className="sync-status-chip">{household.name} · Rent</span>
+          </div>
+          <h1 className="headline">Bills &amp; rent</h1>
+          <div className="card">
+            <div className="row-between">
+              <strong>Monthly rent</strong>
+              <span>{rentStatus}</span>
+            </div>
+            <div className="row-between" style={{ marginTop: 10 }}>
+              <span>Your rent</span>
+              <strong>{formatPaiseToRupees(household.monthlyRentPerPersonPaise)}</strong>
+            </div>
+            <div className="row-between" style={{ marginTop: 8 }}>
+              <span>Room total</span>
+              <strong>{formatPaiseToRupees(household.monthlyRentTotalPaise)}</strong>
+            </div>
+            {rentStatus === 'UNPAID' && (
+              <button
+                className="btn btn-tonal"
+                style={{ width: '100%', marginTop: 12 }}
+                onClick={async () => {
+                  const ym = localTodayIso(household.timezone).slice(0, 7);
+                  await supabase!.from('monthly_rent_status').upsert({
+                    household_id: household.id,
+                    user_id: session.user.id,
+                    year_month: ym,
+                    status: 'PAID',
+                    amount_paise: household.monthlyRentPerPersonPaise,
+                    paid_at: new Date().toISOString(),
+                    popup_dismissed: true
+                  });
+                  await loadHouseholdLedger(session);
+                }}
+              >
+                Mark my rent paid
+              </button>
+            )}
+          </div>
+        </>
+      )}
+
       {tab === 'account' && household && (
         <>
           <h1 className="headline">Account & payment</h1>
@@ -960,6 +1323,48 @@ export function App() {
       )}
 
       </main>
+
+      <GlassSheet
+        open={Boolean(whyMember)}
+        onClose={() => setWhyMember(null)}
+        aria-label={whyMember ? `Why ${whyMember.displayName}` : 'Breakdown'}
+      >
+        {whyMember && (
+          <div style={{ padding: '4px 4px 12px' }}>
+            <div className="row-between" style={{ marginBottom: 12 }}>
+              <h2 style={{ margin: 0 }}>Why this amount? · {whyMember.displayName}</h2>
+              <GlassButton
+                variant="glass"
+                size="sm"
+                aria-label="Close breakdown"
+                onClick={() => setWhyMember(null)}
+                icon={<i className="fa-solid fa-xmark" />}
+              />
+            </div>
+            {expenses
+              .map((exp) => {
+                let impact = 0;
+                for (const edge of computeExpensePairwiseEdges(exp)) {
+                  if (edge.creditorId === session.user.id && edge.debtorId === whyMember.id) impact += edge.amountPaise;
+                  if (edge.debtorId === session.user.id && edge.creditorId === whyMember.id) impact -= edge.amountPaise;
+                }
+                return { exp, impact };
+              })
+              .filter((x) => x.impact !== 0)
+              .map(({ exp, impact }) => (
+                <div className="row-between" key={exp.id} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+                  <div>
+                    <strong>{exp.description}</strong>
+                    <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                      {exp.purchaseDateIso} · Bill {formatPaiseToRupees(exp.amountPaise)}
+                    </div>
+                  </div>
+                  <strong>{impact >= 0 ? `+${formatPaiseToRupees(impact)}` : formatPaiseToRupees(impact)}</strong>
+                </div>
+              ))}
+          </div>
+        )}
+      </GlassSheet>
 
       <GlassSheet
         open={Boolean(selectedExpense)}

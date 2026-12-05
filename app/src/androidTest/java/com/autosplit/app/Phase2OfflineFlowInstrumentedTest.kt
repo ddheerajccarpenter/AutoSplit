@@ -72,39 +72,22 @@ class Phase2OfflineFlowInstrumentedTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as AutoSplitApplication
 
-        // Seed signed-in test household offline in test harness when Supabase endpoints are configured
-        if (app.repository.isRemoteConfigured) {
-            ActivityScenario.launch(MainActivity::class.java).use {
-                waitForText("Auto Split")
-                waitForText("Sign in")
-            }
-            runBlocking {
-                app.repository.createLocalHousehold(
-                    householdName = "Flat 302",
-                    signedInName = "Aarav",
-                    signedInContact = "",
-                    roommateTwoName = "Bhavya",
-                    roommateTwoContact = "",
-                    roommateThreeName = "Chirag",
-                    roommateThreeContact = ""
-                ).getOrThrow()
-            }
+        // Seed signed-in test household offline in test harness (local provisioning is not in user onboarding)
+        runBlocking {
+            app.sessionPreferences.clearSession()
+            app.database.clearAllTables()
+            app.repository.createLocalHousehold(
+                householdName = "Flat 302",
+                signedInName = "Aarav",
+                signedInContact = "",
+                roommateTwoName = "Bhavya",
+                roommateTwoContact = "",
+                roommateThreeName = "Chirag",
+                roommateThreeContact = ""
+            ).getOrThrow()
         }
 
         ActivityScenario.launch(MainActivity::class.java).use {
-            if (!app.repository.isRemoteConfigured) {
-                waitForText("Provision local household")
-                composeRule.onNodeWithText("Provision local household").performScrollTo().performClick()
-
-                val setupFields = composeRule.onAllNodes(hasSetTextAction())
-                setupFields[0].performTextInput("Flat 302")
-                setupFields[1].performTextInput("Aarav")
-                setupFields[3].performTextInput("Bhavya")
-                setupFields[5].performTextInput("Chirag")
-
-                composeRule.onNodeWithText("Continue to Auto Split").performScrollTo().performClick()
-            }
-
             // 1. Fresh launch selects Day, displays Today + zero totals, and removes Monthly rent card from Home
             waitForText("Overview")
             waitForText("₹0")

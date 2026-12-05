@@ -104,6 +104,8 @@ fun AccountScreen(
     onToggleShakeToAdd: (Boolean) -> Unit = {},
     onSelectDarkTheme: (Boolean) -> Unit = {},
     onMarkMyRentPaid: () -> Unit = {},
+    onOpenBills: () -> Unit = {},
+    onOpenImports: () -> Unit = {},
     onChangePassword: suspend (String) -> RemoteResult<Unit>,
     onCheckForUpdate: () -> Unit,
     onDownloadAndInstallUpdate: (android.content.Context, com.autosplit.app.domain.model.AppUpdateInfo) -> Unit,
@@ -475,6 +477,22 @@ fun AccountScreen(
                                                 style = MaterialTheme.typography.labelMedium
                                             )
                                         }
+                                    }
+                                    SpringOutlinedButton(
+                                        onClick = onOpenBills,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        FaIcon(icon = FaSolidIcon.BUILDING, contentDescription = null, size = 13.dp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Open Bills & rent")
+                                    }
+                                    SpringOutlinedButton(
+                                        onClick = onOpenImports,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        FaIcon(icon = FaSolidIcon.RECEIPT, contentDescription = null, size = 13.dp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Imports, inbox & connectors")
                                     }
                                     if (myRentHistory.isNotEmpty()) {
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))

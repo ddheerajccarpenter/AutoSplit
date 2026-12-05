@@ -19,19 +19,40 @@ import com.autosplit.app.data.remote.CashfreePaymentGateway
 import com.autosplit.app.data.remote.LedgerRemoteGateway
 import com.autosplit.app.data.remote.RemoteFailureReason
 import com.autosplit.app.data.remote.RemoteResult
+import com.autosplit.app.domain.WorkspaceCalculators
+import com.autosplit.app.domain.capture.SmartCaptureParsers
+import com.autosplit.app.domain.capture.StatementRowDraft
+import com.autosplit.app.domain.model.AutomationRuleRecord
+import com.autosplit.app.domain.model.BillOccurrenceRecord
+import com.autosplit.app.domain.model.BudgetRecord
+import com.autosplit.app.domain.model.CaptureSourceType
+import com.autosplit.app.domain.model.CustomCategoryRecord
+import com.autosplit.app.domain.model.EvidenceAttachment
 import com.autosplit.app.domain.model.ExpenseConflictInfo
 import com.autosplit.app.domain.model.ExpenseRecord
+import com.autosplit.app.domain.model.ExpenseSplitDetails
+import com.autosplit.app.domain.model.GroupMessageRecord
+import com.autosplit.app.domain.model.GroupRecord
 import com.autosplit.app.domain.model.HouseholdConfig
 import com.autosplit.app.domain.model.HouseholdDefaults
 import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
+import com.autosplit.app.domain.model.ImportedDraftRecord
+import com.autosplit.app.domain.model.ImportedDraftStatus
 import com.autosplit.app.domain.model.LoadState
+import com.autosplit.app.domain.model.MealPollVoteRecord
 import com.autosplit.app.domain.model.Member
 import com.autosplit.app.domain.model.MonthlyRentStatus
 import com.autosplit.app.domain.model.PaymentProvider
+import com.autosplit.app.domain.model.PersonalTxnRecord
 import com.autosplit.app.domain.model.QueuedOperationType
+import com.autosplit.app.domain.model.RecurringActionMode
+import com.autosplit.app.domain.model.RecurringBillRecord
 import com.autosplit.app.domain.model.RentPaymentStatus
 import com.autosplit.app.domain.model.RepaymentConfirmationStatus
+import com.autosplit.app.domain.model.SplitMode
+import com.autosplit.app.domain.model.SplitRulePreset
 import com.autosplit.app.domain.model.SyncStatus
+import com.autosplit.app.domain.model.TripPoolTxnRecord
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -124,6 +145,14 @@ class AutoSplitRepository(
                 when (state) {
                     is LoadState.Ready -> LoadState.Ready(
                         state.data.copy(pendingOperationsCount = queue.size)
+                    )
+                    else -> state
+                }
+            }
+            .combine(dao.observeSplitRules(signedInMemberId, householdId)) { state, rules ->
+                when (state) {
+                    is LoadState.Ready -> LoadState.Ready(
+                        state.data.copy(splitRules = rules.map { it.toDomain() })
                     )
                     else -> state
                 }
@@ -546,7 +575,20 @@ class AutoSplitRepository(
         payerId: String,
         purchaseDateIso: String,
         orderedParticipantIds: List<String>,
-        createdAtMillis: Long = System.currentTimeMillis()
+        createdAtMillis: Long = System.currentTimeMillis(),
+        splitMode: SplitMode = SplitMode.EQUAL,
+        customShares: Map<String, Long>? = null,
+        payerContributions: Map<String, Long> = emptyMap(),
+        splitDetails: ExpenseSplitDetails? = null,
+        category: String = "General",
+        merchant: String? = null,
+        notes: String? = null,
+        evidenceRefs: List<EvidenceAttachment> = emptyList(),
+        groupId: String? = null,
+        collectionName: String? = null,
+        currencyCode: String = HouseholdDefaults.CURRENCY,
+        originalAmountMinor: Long? = null,
+        fxRateMicros: Long? = null
     ): Result<Boolean> {
         val cleanDescription = description.trim()
         if (cleanDescription.isEmpty()) {
@@ -555,14 +597,37 @@ class AutoSplitRepository(
         if (amountPaise <= 0L) {
             return Result.failure(IllegalArgumentException("Enter a valid rupee amount."))
         }
-        if (orderedParticipantIds.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Select at least one participant."))
+
+        val shares = if (customShares != null) {
+            val positive = customShares.filterValues { it > 0L }
+            if (positive.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Select at least one participant."))
+            }
+            if (positive.values.sum() != amountPaise) {
+                return Result.failure(IllegalArgumentException("Participant shares must equal bill total."))
+            }
+            positive
+        } else {
+            if (orderedParticipantIds.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Select at least one participant."))
+            }
+            PaiseMath.splitEquallyInPaise(
+                totalPaise = amountPaise,
+                orderedParticipantIds = orderedParticipantIds
+            )
         }
 
-        val shares = PaiseMath.splitEquallyInPaise(
-            totalPaise = amountPaise,
-            orderedParticipantIds = orderedParticipantIds
-        )
+        val normalizedPayers = payerContributions.filterValues { it > 0L }
+        if (normalizedPayers.isNotEmpty() && normalizedPayers.values.sum() != amountPaise) {
+            return Result.failure(IllegalArgumentException("Payer contributions must equal bill total."))
+        }
+        val primaryPayerId = if (normalizedPayers.isNotEmpty()) {
+            normalizedPayers.entries.maxWithOrNull(
+                compareBy<Map.Entry<String, Long>> { it.value }.thenBy { it.key }
+            )?.key ?: payerId
+        } else {
+            payerId
+        }
 
         val expenseId = UUID.randomUUID().toString()
         val expCacheKey = cacheKey(signedInMemberId, expenseId)
@@ -574,14 +639,26 @@ class AutoSplitRepository(
             householdId = householdId,
             description = cleanDescription,
             amountPaise = amountPaise,
-            payerId = payerId,
+            payerId = primaryPayerId,
             recordedById = signedInMemberId,
             purchaseDateIso = purchaseDateIso,
             version = 1,
             createdAtMillis = createdAtMillis,
             syncStatus = SyncStatus.WAITING_TO_SYNC.name,
             syncError = null,
-            conflictJson = null
+            conflictJson = null,
+            splitMode = splitMode.name,
+            payerContributionsJson = encodePayerContributionsJson(normalizedPayers),
+            splitDetailsJson = splitDetails?.let(::encodeSplitDetailsJson),
+            category = category.trim().ifBlank { "General" },
+            merchant = merchant?.trim()?.takeIf { it.isNotBlank() },
+            notes = notes?.trim()?.takeIf { it.isNotBlank() },
+            evidenceRefsJson = encodeEvidenceRefsJson(evidenceRefs),
+            groupId = groupId,
+            collectionName = collectionName?.trim()?.takeIf { it.isNotBlank() },
+            currencyCode = currencyCode.ifBlank { HouseholdDefaults.CURRENCY },
+            originalAmountMinor = originalAmountMinor,
+            fxRateMicros = fxRateMicros
         )
         val shareEntities = shares.map { (memberId, sharePaise) ->
             ExpenseShareEntity(
@@ -624,7 +701,14 @@ class AutoSplitRepository(
         newPayerId: String,
         newPurchaseDateIso: String,
         orderedParticipantIds: List<String>,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        splitMode: SplitMode = SplitMode.EQUAL,
+        customShares: Map<String, Long>? = null,
+        payerContributions: Map<String, Long> = emptyMap(),
+        splitDetails: ExpenseSplitDetails? = null,
+        category: String = "General",
+        merchant: String? = null,
+        notes: String? = null
     ): Result<Unit> {
         val existingWithShares = dao.getExpenseWithSharesById(signedInMemberId, expenseId)
             ?: return Result.failure(IllegalArgumentException("Expense not found."))
@@ -639,11 +723,35 @@ class AutoSplitRepository(
         if (newAmountPaise <= 0L) {
             return Result.failure(IllegalArgumentException("Enter a valid rupee amount."))
         }
-        if (orderedParticipantIds.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Select at least one participant."))
+
+        val newShares = if (customShares != null) {
+            val positive = customShares.filterValues { it > 0L }
+            if (positive.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Select at least one participant."))
+            }
+            if (positive.values.sum() != newAmountPaise) {
+                return Result.failure(IllegalArgumentException("Participant shares must equal bill total."))
+            }
+            positive
+        } else {
+            if (orderedParticipantIds.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Select at least one participant."))
+            }
+            PaiseMath.splitEquallyInPaise(newAmountPaise, orderedParticipantIds)
         }
 
-        val newShares = PaiseMath.splitEquallyInPaise(newAmountPaise, orderedParticipantIds)
+        val normalizedPayers = payerContributions.filterValues { it > 0L }
+        if (normalizedPayers.isNotEmpty() && normalizedPayers.values.sum() != newAmountPaise) {
+            return Result.failure(IllegalArgumentException("Payer contributions must equal bill total."))
+        }
+        val primaryPayerId = if (normalizedPayers.isNotEmpty()) {
+            normalizedPayers.entries.maxWithOrNull(
+                compareBy<Map.Entry<String, Long>> { it.value }.thenBy { it.key }
+            )?.key ?: newPayerId
+        } else {
+            newPayerId
+        }
+
         val prevShares = existingWithShares.shares.associate { it.memberId to it.sharePaise }
         val historyId = UUID.randomUUID().toString()
 
@@ -663,12 +771,18 @@ class AutoSplitRepository(
         val updatedEntity = existing.copy(
             description = cleanDesc,
             amountPaise = newAmountPaise,
-            payerId = newPayerId,
+            payerId = primaryPayerId,
             purchaseDateIso = newPurchaseDateIso,
             version = existing.version + 1,
             syncStatus = SyncStatus.WAITING_TO_SYNC.name,
             syncError = null,
-            conflictJson = null
+            conflictJson = null,
+            splitMode = splitMode.name,
+            payerContributionsJson = encodePayerContributionsJson(normalizedPayers),
+            splitDetailsJson = splitDetails?.let(::encodeSplitDetailsJson),
+            category = category.trim().ifBlank { existing.category },
+            merchant = merchant?.trim()?.takeIf { it.isNotBlank() },
+            notes = notes?.trim()?.takeIf { it.isNotBlank() }
         )
         val updatedShares = newShares.map { (mId, share) ->
             ExpenseShareEntity(existing.cacheKey, mId, share)
@@ -767,8 +881,388 @@ class AutoSplitRepository(
         return Result.success(Unit)
     }
 
+    suspend fun saveSplitRule(
+        householdId: String,
+        signedInMemberId: String,
+        name: String,
+        splitMode: SplitMode,
+        weightsOrBps: Map<String, Long>,
+        excludedMemberIds: Set<String>
+    ): Result<SplitRulePreset> {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Rule name is required."))
+        }
+        val preset = SplitRulePreset(
+            id = UUID.randomUUID().toString(),
+            householdId = householdId,
+            name = cleanName,
+            splitMode = splitMode,
+            weightsOrBps = weightsOrBps,
+            excludedMemberIds = excludedMemberIds
+        )
+        dao.upsertSplitRule(preset.toEntity(signedInMemberId))
+        return Result.success(preset)
+    }
+
+    suspend fun deleteSplitRule(signedInMemberId: String, ruleId: String) {
+        dao.deleteSplitRuleByCacheKey(cacheKey(signedInMemberId, ruleId))
+    }
+
+    fun observePrivateInbox(signedInMemberId: String): Flow<List<ImportedDraftRecord>> {
+        return dao.observeImportedDrafts(signedInMemberId).map { list ->
+            list.map { it.toDomain() }
+        }
+    }
+
+    fun observeAutomationRules(signedInMemberId: String): Flow<List<AutomationRuleRecord>> {
+        return dao.observeAutomationRules(signedInMemberId).map { list ->
+            list.map { it.toDomain() }
+        }
+    }
+
+    suspend fun saveImportedDraftToPrivateInbox(
+        signedInMemberId: String,
+        draft: ImportedDraftRecord
+    ): ImportedDraftRecord {
+        val rules = dao.observeAutomationRules(signedInMemberId).first().map { it.toDomain() }
+        val matched = SmartCaptureParsers.matchAutomationRule(
+            merchantOrDesc = "${draft.merchant.orEmpty()} ${draft.description}",
+            sourceApp = draft.sourceApp,
+            amountPaise = draft.amountPaise ?: 0L,
+            rules = rules
+        )
+        val enriched = if (matched != null) {
+            draft.copy(
+                previousCategoryBeforeRule = draft.category,
+                category = matched.targetCategory,
+                appliedRuleId = matched.id
+            )
+        } else {
+            draft
+        }
+        dao.upsertImportedDraft(enriched.toEntity(signedInMemberId))
+        return enriched
+    }
+
+    suspend fun saveStatementRowsToPrivateInbox(
+        signedInMemberId: String,
+        rows: List<StatementRowDraft>,
+        sourceLabel: String
+    ): Int {
+        val selected = rows.filter { it.selected }
+        if (selected.isEmpty()) return 0
+        val rules = dao.observeAutomationRules(signedInMemberId).first().map { it.toDomain() }
+        val entities = selected.map { row ->
+            val baseCat = row.categoryGuess
+            val matched = SmartCaptureParsers.matchAutomationRule(
+                merchantOrDesc = "${row.merchant.orEmpty()} ${row.narration}",
+                sourceApp = sourceLabel,
+                amountPaise = row.amountPaise,
+                rules = rules
+            )
+            ImportedDraftRecord(
+                id = UUID.randomUUID().toString(),
+                sourceType = CaptureSourceType.STATEMENT_ROW,
+                sourceApp = sourceLabel,
+                merchant = row.merchant,
+                description = row.narration,
+                amountPaise = row.amountPaise,
+                direction = row.direction,
+                transactionDateIso = row.dateIso,
+                category = matched?.targetCategory ?: baseCat,
+                externalReference = row.reference,
+                rawText = row.narration,
+                status = ImportedDraftStatus.PRIVATE_INBOX,
+                appliedRuleId = matched?.id,
+                previousCategoryBeforeRule = if (matched != null) baseCat else null
+            ).toEntity(signedInMemberId)
+        }
+        dao.upsertImportedDrafts(entities)
+        return entities.size
+    }
+
+    suspend fun linkEvidenceToExistingExpense(
+        signedInMemberId: String,
+        expenseId: String,
+        attachment: EvidenceAttachment,
+        draftIdToResolve: String? = null
+    ): Result<Unit> {
+        val existing = dao.getExpenseWithSharesById(signedInMemberId, expenseId)?.toDomain()
+            ?: return Result.failure(IllegalArgumentException("Expense not found."))
+        val updatedRefs = (existing.evidenceRefs + attachment).distinctBy { "${it.sourceType}:${it.reference}:${it.summary}" }
+        dao.updateExpenseEvidenceRefs(
+            cacheKey = cacheKey(signedInMemberId, expenseId),
+            evidenceRefsJson = encodeEvidenceRefsJson(updatedRefs)
+        )
+        if (!draftIdToResolve.isNullOrBlank()) {
+            dao.updateImportedDraftStatus(
+                cacheKey = cacheKey(signedInMemberId, draftIdToResolve),
+                status = ImportedDraftStatus.LINKED_TO_EXPENSE.name,
+                linkedExpenseId = expenseId
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun markDraftShared(
+        signedInMemberId: String,
+        draftId: String,
+        asRepayment: Boolean,
+        linkedRecordId: String? = null
+    ) {
+        val status = if (asRepayment) ImportedDraftStatus.SHARED_AS_REPAYMENT else ImportedDraftStatus.SHARED_AS_EXPENSE
+        dao.updateImportedDraftStatus(cacheKey(signedInMemberId, draftId), status.name, linkedRecordId)
+    }
+
+    suspend fun dismissImportedDraft(signedInMemberId: String, draftId: String) {
+        dao.updateImportedDraftStatus(
+            cacheKey = cacheKey(signedInMemberId, draftId),
+            status = ImportedDraftStatus.DISMISSED.name,
+            linkedExpenseId = null
+        )
+    }
+
+    suspend fun saveAutomationRule(
+        signedInMemberId: String,
+        rule: AutomationRuleRecord
+    ): Int {
+        dao.upsertAutomationRule(rule.toEntity(signedInMemberId))
+        if (!rule.enabled) return 0
+        val drafts = dao.getImportedDrafts(signedInMemberId).map { it.toDomain() }
+        var affected = 0
+        drafts.filter { it.status == ImportedDraftStatus.PRIVATE_INBOX }.forEach { draft ->
+            val matched = SmartCaptureParsers.matchAutomationRule(
+                merchantOrDesc = "${draft.merchant.orEmpty()} ${draft.description}",
+                sourceApp = draft.sourceApp,
+                amountPaise = draft.amountPaise ?: 0L,
+                rules = listOf(rule)
+            )
+            if (matched != null) {
+                affected++
+                dao.upsertImportedDraft(
+                    draft.copy(
+                        previousCategoryBeforeRule = draft.category,
+                        category = rule.targetCategory,
+                        appliedRuleId = rule.id
+                    ).toEntity(signedInMemberId)
+                )
+            }
+        }
+        return affected
+    }
+
+    suspend fun toggleAutomationRule(signedInMemberId: String, ruleId: String, enabled: Boolean) {
+        dao.setAutomationRuleEnabled(cacheKey(signedInMemberId, ruleId), enabled)
+    }
+
+    suspend fun undoAutomationRule(signedInMemberId: String, ruleId: String): Int {
+        val drafts = dao.getImportedDrafts(signedInMemberId).map { it.toDomain() }
+        var reverted = 0
+        drafts.filter { it.appliedRuleId == ruleId }.forEach { draft ->
+            reverted++
+            dao.upsertImportedDraft(
+                draft.copy(
+                    category = draft.previousCategoryBeforeRule ?: "General",
+                    appliedRuleId = null,
+                    previousCategoryBeforeRule = null
+                ).toEntity(signedInMemberId)
+            )
+        }
+        dao.setAutomationRuleEnabled(cacheKey(signedInMemberId, ruleId), false)
+        return reverted
+    }
+
+    suspend fun deleteAutomationRule(signedInMemberId: String, ruleId: String) {
+        undoAutomationRule(signedInMemberId, ruleId)
+        dao.deleteAutomationRule(cacheKey(signedInMemberId, ruleId))
+    }
+
+    // --- Release 3 & 4 Repository APIs ---
+
+    fun observeGroups(signedInMemberId: String, householdId: String): Flow<List<GroupRecord>> {
+        return dao.observeGroups(signedInMemberId, householdId).map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun saveGroup(signedInMemberId: String, group: GroupRecord) {
+        dao.upsertGroup(group.toEntity(signedInMemberId))
+    }
+
+    suspend fun deleteGroup(signedInMemberId: String, groupId: String) {
+        dao.deleteGroup(cacheKey(signedInMemberId, groupId))
+    }
+
+    fun observeGroupMessages(signedInMemberId: String): Flow<List<GroupMessageRecord>> {
+        return dao.observeGroupMessages(signedInMemberId).map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun sendGroupMessage(signedInMemberId: String, message: GroupMessageRecord) {
+        dao.upsertGroupMessage(message.toEntity(signedInMemberId))
+    }
+
+    fun observeRecurringBills(signedInMemberId: String, householdId: String): Flow<List<RecurringBillRecord>> {
+        return dao.observeRecurringBills(signedInMemberId, householdId).map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun saveRecurringBill(signedInMemberId: String, bill: RecurringBillRecord) {
+        dao.upsertRecurringBill(bill.toEntity(signedInMemberId))
+    }
+
+    suspend fun deleteRecurringBill(signedInMemberId: String, billId: String) {
+        dao.deleteRecurringBill(cacheKey(signedInMemberId, billId))
+    }
+
+    fun observeBillOccurrences(signedInMemberId: String, householdId: String): Flow<List<BillOccurrenceRecord>> {
+        return dao.observeBillOccurrences(signedInMemberId, householdId).map { list -> list.map { it.toDomain() } }
+    }
+
     /**
-     * Sender taps "I've paid" after paying externally via UPI.
+     * Generates the bill occurrence idempotently using `(billId, occurrenceKey)` so editing a schedule
+     * or retrying never creates duplicate expenses or duplicate occurrences.
+     */
+    suspend fun triggerRecurringBillOccurrence(
+        signedInMemberId: String,
+        bill: RecurringBillRecord
+    ): Result<BillOccurrenceRecord> {
+        val occKey = WorkspaceCalculators.occurrenceKeyForDueDate(bill.cadence, bill.nextDueDateIso)
+        val existing = dao.getBillOccurrence(signedInMemberId, bill.id, occKey)?.toDomain()
+        if (existing != null) return Result.success(existing)
+
+        var linkedExpId: String? = null
+        if (bill.actionMode == RecurringActionMode.AUTO_CREATE_EXPENSE && bill.participantIds.isNotEmpty()) {
+            val opId = WorkspaceCalculators.deterministicOccurrenceOperationId(bill.id, occKey)
+            saveExpense(
+                householdId = bill.householdId,
+                signedInMemberId = signedInMemberId,
+                clientOperationId = opId,
+                description = "${bill.title} ($occKey)",
+                amountPaise = bill.amountPaise,
+                payerId = bill.paidByMemberId,
+                purchaseDateIso = bill.nextDueDateIso,
+                orderedParticipantIds = bill.participantIds,
+                category = bill.category,
+                notes = "Auto-created recurring bill ($occKey)"
+            )
+            linkedExpId = dao.getExpenseByOperationId(signedInMemberId, opId)?.id
+        }
+
+        val statusMap = bill.participantIds.associateWith { false }
+        val occurrence = BillOccurrenceRecord(
+            id = UUID.randomUUID().toString(),
+            billId = bill.id,
+            householdId = bill.householdId,
+            occurrenceKey = occKey,
+            dueDateIso = bill.nextDueDateIso,
+            amountPaise = bill.amountPaise,
+            statusByMember = statusMap,
+            linkedExpenseId = linkedExpId
+        )
+        dao.upsertBillOccurrence(occurrence.toEntity(signedInMemberId))
+        val nextDue = WorkspaceCalculators.computeNextDueDateIso(
+            currentDueDateIso = bill.nextDueDateIso,
+            cadence = bill.cadence,
+            customIntervalDays = bill.customIntervalDays
+        )
+        dao.upsertRecurringBill(bill.copy(nextDueDateIso = nextDue).toEntity(signedInMemberId))
+        return Result.success(occurrence)
+    }
+
+    suspend fun markBillOccurrenceMemberPaid(
+        signedInMemberId: String,
+        occurrence: BillOccurrenceRecord,
+        memberId: String,
+        paid: Boolean
+    ) {
+        val updated = occurrence.copy(
+            statusByMember = occurrence.statusByMember.toMutableMap().apply { put(memberId, paid) }
+        )
+        dao.upsertBillOccurrence(updated.toEntity(signedInMemberId))
+    }
+
+    fun observeMealPolls(signedInMemberId: String, householdId: String): Flow<List<MealPollVoteRecord>> {
+        return dao.observeMealPolls(signedInMemberId, householdId).map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun voteMealPoll(signedInMemberId: String, vote: MealPollVoteRecord) {
+        dao.upsertMealPoll(vote.toEntity(signedInMemberId))
+    }
+
+    fun observeTripPoolTxns(signedInMemberId: String, householdId: String): Flow<List<TripPoolTxnRecord>> {
+        return dao.observeTripPoolTxns(signedInMemberId, householdId).map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun addTripPoolTxn(signedInMemberId: String, txn: TripPoolTxnRecord) {
+        dao.upsertTripPoolTxn(txn.toEntity(signedInMemberId))
+    }
+
+    fun observePersonalTxns(signedInMemberId: String): Flow<List<PersonalTxnRecord>> {
+        return dao.observePersonalTxns(signedInMemberId).map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun savePersonalTxn(signedInMemberId: String, txn: PersonalTxnRecord) {
+        dao.upsertPersonalTxn(txn.toEntity(signedInMemberId))
+    }
+
+    suspend fun deletePersonalTxn(signedInMemberId: String, txnId: String) {
+        dao.deletePersonalTxn(cacheKey(signedInMemberId, txnId))
+    }
+
+    fun observeBudgets(signedInMemberId: String): Flow<List<BudgetRecord>> {
+        return dao.observeBudgets(signedInMemberId).map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun saveBudget(signedInMemberId: String, budget: BudgetRecord) {
+        dao.upsertBudget(budget.toEntity(signedInMemberId))
+    }
+
+    suspend fun deleteBudget(signedInMemberId: String, monthKey: String, category: String) {
+        dao.deleteBudget("$signedInMemberId:$monthKey:${category.lowercase()}")
+    }
+
+    fun observeCustomCategories(signedInMemberId: String): Flow<List<CustomCategoryRecord>> {
+        return dao.observeCustomCategories(signedInMemberId).map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun saveCustomCategory(signedInMemberId: String, category: CustomCategoryRecord) {
+        dao.upsertCustomCategory(category.toEntity(signedInMemberId))
+    }
+
+    suspend fun deleteCustomCategory(signedInMemberId: String, categoryName: String) {
+        dao.deleteCustomCategory("$signedInMemberId:${categoryName.trim().lowercase()}")
+    }
+
+    suspend fun importSplitwiseExpenses(
+        householdId: String,
+        signedInMemberId: String,
+        expensesToImport: List<ExpenseRecord>
+    ): Int {
+        var imported = 0
+        for (exp in expensesToImport) {
+            val res = saveExpense(
+                householdId = householdId,
+                signedInMemberId = signedInMemberId,
+                clientOperationId = exp.clientOperationId,
+                description = exp.description,
+                amountPaise = exp.amountPaise,
+                payerId = exp.payerId,
+                purchaseDateIso = exp.purchaseDateIso,
+                orderedParticipantIds = exp.participantShares.keys.toList(),
+                splitMode = exp.splitMode,
+                customShares = exp.participantShares,
+                payerContributions = exp.payerContributions,
+                splitDetails = exp.splitDetails,
+                category = exp.category,
+                merchant = exp.merchant,
+                notes = exp.notes,
+                currencyCode = exp.currencyCode
+            )
+            if (res.getOrNull() == true) imported++
+        }
+        return imported
+    }
+
+    /**
+     * Sender taps "I've paid" after paying externally via UPI or Cash.
      * Creates settlement in [RepaymentConfirmationStatus.AWAITING_CONFIRMATION].
      */
     suspend fun reportUpiSettlementPaid(
@@ -778,7 +1272,8 @@ class AutoSplitRepository(
         toMemberId: String,
         amountPaise: Long,
         externalReference: String? = null,
-        createdAtMillis: Long = System.currentTimeMillis()
+        createdAtMillis: Long = System.currentTimeMillis(),
+        paymentProvider: PaymentProvider = PaymentProvider.UPI_MANUAL
     ): Result<Boolean> {
         if (amountPaise <= 0L) {
             return Result.failure(IllegalArgumentException("Repayment amount must be greater than zero."))
@@ -798,7 +1293,7 @@ class AutoSplitRepository(
             toMemberId = toMemberId,
             amountPaise = amountPaise,
             createdAtMillis = createdAtMillis,
-            paymentProvider = PaymentProvider.UPI_MANUAL.name,
+            paymentProvider = paymentProvider.name,
             externalReference = externalReference?.trim()?.takeIf { it.isNotBlank() },
             confirmationStatus = RepaymentConfirmationStatus.AWAITING_CONFIRMATION.name,
             confirmedAtMillis = null,

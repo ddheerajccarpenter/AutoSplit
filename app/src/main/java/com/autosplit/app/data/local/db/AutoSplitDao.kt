@@ -44,6 +44,121 @@ interface AutoSplitDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSyncCursor(cursor: SyncCursorEntity)
 
+    @Query("SELECT * FROM split_rules_v5 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY createdAtMillis DESC")
+    fun observeSplitRules(ownerUserId: String, householdId: String): Flow<List<SplitRuleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplitRule(rule: SplitRuleEntity)
+
+    @Query("DELETE FROM split_rules_v5 WHERE cacheKey = :cacheKey")
+    suspend fun deleteSplitRuleByCacheKey(cacheKey: String)
+
+    @Query("SELECT * FROM imported_drafts_v6 WHERE ownerUserId = :ownerUserId ORDER BY createdAtMillis DESC")
+    fun observeImportedDrafts(ownerUserId: String): Flow<List<ImportedDraftEntity>>
+
+    @Query("SELECT * FROM imported_drafts_v6 WHERE ownerUserId = :ownerUserId ORDER BY createdAtMillis DESC")
+    suspend fun getImportedDrafts(ownerUserId: String): List<ImportedDraftEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertImportedDraft(draft: ImportedDraftEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertImportedDrafts(drafts: List<ImportedDraftEntity>)
+
+    @Query("UPDATE imported_drafts_v6 SET status = :status, linkedExpenseId = :linkedExpenseId WHERE cacheKey = :cacheKey")
+    suspend fun updateImportedDraftStatus(cacheKey: String, status: String, linkedExpenseId: String?)
+
+    @Query("DELETE FROM imported_drafts_v6 WHERE cacheKey = :cacheKey")
+    suspend fun deleteImportedDraft(cacheKey: String)
+
+    @Query("UPDATE expenses_v2 SET evidenceRefsJson = :evidenceRefsJson WHERE cacheKey = :cacheKey")
+    suspend fun updateExpenseEvidenceRefs(cacheKey: String, evidenceRefsJson: String)
+
+    @Query("SELECT * FROM automation_rules_v6 WHERE ownerUserId = :ownerUserId ORDER BY createdAtMillis DESC")
+    fun observeAutomationRules(ownerUserId: String): Flow<List<AutomationRuleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAutomationRule(rule: AutomationRuleEntity)
+
+    @Query("UPDATE automation_rules_v6 SET enabled = :enabled WHERE cacheKey = :cacheKey")
+    suspend fun setAutomationRuleEnabled(cacheKey: String, enabled: Boolean)
+
+    @Query("DELETE FROM automation_rules_v6 WHERE cacheKey = :cacheKey")
+    suspend fun deleteAutomationRule(cacheKey: String)
+
+    // --- Release 3 & 4 Queries ---
+    @Query("SELECT * FROM groups_v7 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY createdAtMillis ASC")
+    fun observeGroups(ownerUserId: String, householdId: String): Flow<List<GroupEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGroup(group: GroupEntity)
+
+    @Query("DELETE FROM groups_v7 WHERE cacheKey = :cacheKey")
+    suspend fun deleteGroup(cacheKey: String)
+
+    @Query("SELECT * FROM group_messages_v7 WHERE ownerUserId = :ownerUserId ORDER BY createdAtMillis ASC")
+    fun observeGroupMessages(ownerUserId: String): Flow<List<GroupMessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGroupMessage(message: GroupMessageEntity)
+
+    @Query("SELECT * FROM recurring_bills_v7 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY nextDueDateIso ASC")
+    fun observeRecurringBills(ownerUserId: String, householdId: String): Flow<List<RecurringBillEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecurringBill(bill: RecurringBillEntity)
+
+    @Query("DELETE FROM recurring_bills_v7 WHERE cacheKey = :cacheKey")
+    suspend fun deleteRecurringBill(cacheKey: String)
+
+    @Query("SELECT * FROM bill_occurrences_v7 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY dueDateIso DESC, createdAtMillis DESC")
+    fun observeBillOccurrences(ownerUserId: String, householdId: String): Flow<List<BillOccurrenceEntity>>
+
+    @Query("SELECT * FROM bill_occurrences_v7 WHERE ownerUserId = :ownerUserId AND billId = :billId AND occurrenceKey = :occurrenceKey LIMIT 1")
+    suspend fun getBillOccurrence(ownerUserId: String, billId: String, occurrenceKey: String): BillOccurrenceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBillOccurrence(occurrence: BillOccurrenceEntity)
+
+    @Query("SELECT * FROM meal_polls_v7 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY pollDateIso DESC, updatedAtMillis DESC")
+    fun observeMealPolls(ownerUserId: String, householdId: String): Flow<List<MealPollEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMealPoll(vote: MealPollEntity)
+
+    @Query("SELECT * FROM trip_pool_txns_v7 WHERE ownerUserId = :ownerUserId AND householdId = :householdId ORDER BY txnDateIso DESC, createdAtMillis DESC")
+    fun observeTripPoolTxns(ownerUserId: String, householdId: String): Flow<List<TripPoolTxnEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTripPoolTxn(txn: TripPoolTxnEntity)
+
+    @Query("SELECT * FROM personal_txns_v7 WHERE ownerUserId = :ownerUserId ORDER BY txnDateIso DESC, createdAtMillis DESC")
+    fun observePersonalTxns(ownerUserId: String): Flow<List<PersonalTxnEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPersonalTxn(txn: PersonalTxnEntity)
+
+    @Query("DELETE FROM personal_txns_v7 WHERE cacheKey = :cacheKey")
+    suspend fun deletePersonalTxn(cacheKey: String)
+
+    @Query("SELECT * FROM budgets_v7 WHERE ownerUserId = :ownerUserId ORDER BY monthKey DESC, category ASC")
+    fun observeBudgets(ownerUserId: String): Flow<List<BudgetEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBudget(budget: BudgetEntity)
+
+    @Query("DELETE FROM budgets_v7 WHERE cacheKey = :cacheKey")
+    suspend fun deleteBudget(cacheKey: String)
+
+    @Query("SELECT * FROM custom_categories_v7 WHERE ownerUserId = :ownerUserId ORDER BY name ASC")
+    fun observeCustomCategories(ownerUserId: String): Flow<List<CustomCategoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomCategory(category: CustomCategoryEntity)
+
+    @Query("DELETE FROM custom_categories_v7 WHERE cacheKey = :cacheKey")
+    suspend fun deleteCustomCategory(cacheKey: String)
+
     @Transaction
     @Query("SELECT * FROM expenses_v2 WHERE ownerUserId = :ownerUserId AND id = :expenseId AND isDeleted = 0 LIMIT 1")
     suspend fun getExpenseWithSharesById(ownerUserId: String, expenseId: String): ExpenseWithShares?

@@ -254,6 +254,29 @@ fun PurchaseDetailScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    val contrib = expense.effectivePayerContributions()
+                                    if (contrib.size > 1) {
+                                        val breakdown = contrib.entries.sortedBy { it.key }.joinToString(", ") { (uid, amt) ->
+                                            "${detailMemberName(membersById, uid, data.signedInMember.id)}: ${PaiseMath.formatPaiseToRupees(amt)}"
+                                        }
+                                        Text(
+                                            text = "Payers: $breakdown",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = "Split: ${expense.splitMode.label} · Category: ${expense.category}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (!expense.notes.isNullOrBlank()) {
+                                        Text(
+                                            text = "Note: ${expense.notes}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
                                         text = "Recorded by $recorderName",
                                         style = MaterialTheme.typography.bodySmall,
@@ -340,6 +363,75 @@ fun PurchaseDetailScreen(
                                 }
                             }
 
+                            if (expense.splitDetails != null && expense.splitDetails.items.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Itemised breakdown",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        expense.splitDetails.items.forEach { item ->
+                                            val who = item.memberWeights.keys.joinToString(", ") { uid ->
+                                                detailMemberName(membersById, uid, data.signedInMember.id)
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = if (item.quantity > 1) "${item.name} × ${item.quantity}" else item.name,
+                                                        style = MaterialTheme.typography.bodyMedium
+                                                    )
+                                                    Text(
+                                                        text = who,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                Text(
+                                                    text = PaiseMath.formatPaiseToRupees(item.lineTotalPaise),
+                                                    style = MaterialTheme.typography.titleSmall
+                                                )
+                                            }
+                                        }
+                                        val det = expense.splitDetails
+                                        if (det.taxPaise > 0L) {
+                                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                                                Text("Tax / GST", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(PaiseMath.formatPaiseToRupees(det.taxPaise), style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                        if (det.deliveryPaise > 0L) {
+                                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                                                Text("Delivery", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(PaiseMath.formatPaiseToRupees(det.deliveryPaise), style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                        if (det.tipPaise > 0L) {
+                                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                                                Text("Tip", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(PaiseMath.formatPaiseToRupees(det.tipPaise), style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                        if (det.discountPaise > 0L) {
+                                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                                                Text("Discount", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text("-${PaiseMath.formatPaiseToRupees(det.discountPaise)}", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -349,26 +441,60 @@ fun PurchaseDetailScreen(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(
-                                        text = "Shares",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    expense.participantShares.forEach { (uid, share) ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
+                                        Text(
+                                            text = "Shares",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        expense.participantShares.forEach { (uid, share) ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = detailMemberName(membersById, uid, data.signedInMember.id),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = PaiseMath.formatPaiseToRupees(share),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                            if (expense.evidenceRefs.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Linked evidence & receipts",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        expense.evidenceRefs.forEachIndexed { idx, ref ->
+                                            if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                             Text(
-                                                text = detailMemberName(membersById, uid, data.signedInMember.id),
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                text = "${ref.sourceType.name.replace('_', ' ')} · ${ref.summary}",
+                                                style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
-                                            Text(
-                                                text = PaiseMath.formatPaiseToRupees(share),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
+                                            ref.reference?.let { ext ->
+                                                Text(
+                                                    text = "Ref: $ext",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }

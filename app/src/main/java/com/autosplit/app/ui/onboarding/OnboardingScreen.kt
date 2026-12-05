@@ -56,8 +56,7 @@ import kotlinx.coroutines.launch
 
 private enum class AuthScreenMode {
     SIGN_IN,
-    FORGOT_PASSWORD,
-    LOCAL_PROVISIONING
+    FORGOT_PASSWORD
 }
 
 @Composable
@@ -72,14 +71,6 @@ fun OnboardingScreen(
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var recoveryEmail by rememberSaveable { mutableStateOf("") }
-
-    var householdName by rememberSaveable { mutableStateOf("") }
-    var yourName by rememberSaveable { mutableStateOf("") }
-    var yourContact by rememberSaveable { mutableStateOf("") }
-    var roommateTwoName by rememberSaveable { mutableStateOf("") }
-    var roommateTwoContact by rememberSaveable { mutableStateOf("") }
-    var roommateThreeName by rememberSaveable { mutableStateOf("") }
-    var roommateThreeContact by rememberSaveable { mutableStateOf("") }
 
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -123,28 +114,6 @@ fun OnboardingScreen(
         }
     }
 
-    fun submitLocalHousehold() {
-        if (isSubmitting) return
-        scope.launch(Dispatchers.Main.immediate) {
-            isSubmitting = true
-            errorMessage = null
-            infoMessage = null
-            val res = repository.createLocalHousehold(
-                householdName = householdName,
-                signedInName = yourName,
-                signedInContact = yourContact,
-                roommateTwoName = roommateTwoName,
-                roommateTwoContact = roommateTwoContact,
-                roommateThreeName = roommateThreeName,
-                roommateThreeContact = roommateThreeContact
-            )
-            res.onFailure { err ->
-                errorMessage = err.message ?: "Unable to create household."
-            }
-            isSubmitting = false
-        }
-    }
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -171,7 +140,6 @@ fun OnboardingScreen(
                 text = when (mode) {
                     AuthScreenMode.SIGN_IN -> "Sign in"
                     AuthScreenMode.FORGOT_PASSWORD -> "Reset password"
-                    AuthScreenMode.LOCAL_PROVISIONING -> "Set up household"
                 },
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onBackground
@@ -179,9 +147,8 @@ fun OnboardingScreen(
 
             Text(
                 text = when (mode) {
-                    AuthScreenMode.SIGN_IN -> "Private invite-only sign-in for your three-roommate household."
-                    AuthScreenMode.FORGOT_PASSWORD -> "Enter your household account email to receive a password recovery link."
-                    AuthScreenMode.LOCAL_PROVISIONING -> "Provision your real three-roommate household locally when cloud credentials are not configured yet."
+                    AuthScreenMode.SIGN_IN -> "Sign in with your invited household account."
+                    AuthScreenMode.FORGOT_PASSWORD -> "Enter your account email to receive a password recovery link."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -192,14 +159,12 @@ fun OnboardingScreen(
                     title = when (mode) {
                         AuthScreenMode.SIGN_IN -> "Sign-in failed"
                         AuthScreenMode.FORGOT_PASSWORD -> "Recovery failed"
-                        AuthScreenMode.LOCAL_PROVISIONING -> "Check household details"
                     },
                     message = errorMessage.orEmpty(),
                     onRetry = {
                         when (mode) {
                             AuthScreenMode.SIGN_IN -> submitSignIn()
                             AuthScreenMode.FORGOT_PASSWORD -> submitRecovery()
-                            AuthScreenMode.LOCAL_PROVISIONING -> submitLocalHousehold()
                         }
                     }
                 )
@@ -284,39 +249,6 @@ fun OnboardingScreen(
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
-
-                    if (!repository.isRemoteConfigured) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Cloud endpoint not configured yet",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Add SUPABASE_URL and SUPABASE_ANON_KEY in local.properties for multi-device sync, or provision your 3-member household locally now.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                PressTextButton(
-                                    onClick = {
-                                        errorMessage = null
-                                        infoMessage = null
-                                        mode = AuthScreenMode.LOCAL_PROVISIONING
-                                    }
-                                ) {
-                                    Text("Provision local household")
-                                }
-                            }
-                        }
-                    }
                 }
 
                 AuthScreenMode.FORGOT_PASSWORD -> {
@@ -356,154 +288,6 @@ fun OnboardingScreen(
                         onClick = {
                             errorMessage = null
                             infoMessage = null
-                            mode = AuthScreenMode.SIGN_IN
-                        }
-                    ) {
-                        Text("Back to sign in")
-                    }
-                }
-
-                AuthScreenMode.LOCAL_PROVISIONING -> {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            FaIcon(
-                                icon = FaSolidIcon.BUILDING,
-                                contentDescription = null,
-                                size = 18.dp,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Configured monthly rent (${HouseholdDefaults.TIMEZONE})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${PaiseMath.formatPaiseToRupees(HouseholdDefaults.MONTHLY_RENT_PER_PERSON_PAISE)} per person · ${
-                                        PaiseMath.formatPaiseToRupees(HouseholdDefaults.MONTHLY_RENT_TOTAL_PAISE)
-                                    } total for 3 roommates",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = householdName,
-                        onValueChange = { householdName = it },
-                        label = { Text("Household / Room name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Next
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Text("Roommate 1 (You)", style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(
-                        value = yourName,
-                        onValueChange = { yourName = it },
-                        label = { Text("Your name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = yourContact,
-                        onValueChange = { yourContact = it },
-                        label = { Text("Email or phone (optional)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Text("Roommate 2", style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(
-                        value = roommateTwoName,
-                        onValueChange = { roommateTwoName = it },
-                        label = { Text("Roommate 2 name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = roommateTwoContact,
-                        onValueChange = { roommateTwoContact = it },
-                        label = { Text("Email or phone (optional)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Text("Roommate 3", style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(
-                        value = roommateThreeName,
-                        onValueChange = { roommateThreeName = it },
-                        label = { Text("Roommate 3 name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = roommateThreeContact,
-                        onValueChange = { roommateThreeContact = it },
-                        label = { Text("Email or phone (optional)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    SpringButton(
-                        onClick = ::submitLocalHousehold,
-                        enabled = householdName.isNotBlank() &&
-                            yourName.isNotBlank() &&
-                            roommateTwoName.isNotBlank() &&
-                            roommateThreeName.isNotBlank() &&
-                            !isSubmitting,
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                    ) {
-                        FaIcon(icon = FaSolidIcon.USERS, contentDescription = null, size = 16.dp)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isSubmitting) "Creating…" else "Continue to Auto Split",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-
-                    PressTextButton(
-                        onClick = {
-                            errorMessage = null
                             mode = AuthScreenMode.SIGN_IN
                         }
                     ) {

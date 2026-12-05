@@ -69,12 +69,15 @@ class Phase2ToPhase3MigrationTest {
             rawDb.close()
             helper.close()
 
-            // Reopen with Room v4 + MIGRATION_2_3 + MIGRATION_3_4
+            // Reopen with Room v6 + MIGRATION_2_3..MIGRATION_5_6
             val roomDb = Room.databaseBuilder(context, AutoSplitDatabase::class.java, dbName)
                 .addMigrations(
                     AutoSplitDatabase.MIGRATION_1_2,
                     AutoSplitDatabase.MIGRATION_2_3,
-                    AutoSplitDatabase.MIGRATION_3_4
+                    AutoSplitDatabase.MIGRATION_3_4,
+                    AutoSplitDatabase.MIGRATION_4_5,
+                    AutoSplitDatabase.MIGRATION_5_6,
+                    AutoSplitDatabase.MIGRATION_6_7
                 )
                 .allowMainThreadQueries()
                 .build()

@@ -909,4 +909,105 @@ class AutoSplitRepositoryTest {
         repo.signOut()
         assertEquals(true, repo.sessionFlow.first().darkThemeOverride)
     }
+
+    @Test
+    fun release2PrivateInbox_isolatedPerUser_evidenceLinking_andRuleUndo() = runTest {
+        val repo = buildRepo()
+        online = true
+        repo.signInWithEmail("a@test", "pw")
+
+        val salaryDraft = com.autosplit.app.domain.model.ImportedDraftRecord(
+            id = "draft-sal-1",
+            sourceType = com.autosplit.app.domain.model.CaptureSourceType.STATEMENT_ROW,
+            sourceApp = "HDFC CSV",
+            merchant = "ACME CORP",
+            description = "NEFT SALARY CREDIT",
+            amountPaise = 7_500_000L,
+            direction = com.autosplit.app.domain.model.TransactionDirection.CREDIT,
+            transactionDateIso = "2026-12-01",
+            category = "Income"
+        )
+        repo.saveImportedDraftToPrivateInbox("user-a", salaryDraft)
+
+        // Roommate B sees zero private drafts of User A
+        assertTrue(repo.observePrivateInbox("user-b").first().isEmpty())
+        assertEquals(1, repo.observePrivateInbox("user-a").first().size)
+
+        // Two genuinely separate ₹600 purchases vs linking evidence to existing
+        repo.saveExpense(
+            householdId = "hh-1",
+            signedInMemberId = "user-a",
+            clientOperationId = "op-sep-1",
+            description = "Blinkit groceries",
+            amountPaise = 60_000L,
+            payerId = "user-a",
+            purchaseDateIso = "2026-12-04",
+            orderedParticipantIds = listOf("user-a"),
+            merchant = "Blinkit"
+        ).getOrThrow()
+
+        val existingExpense = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready)
+            .data.expenses.single()
+
+        val draftToLink = com.autosplit.app.domain.model.ImportedDraftRecord(
+            id = "draft-link-1",
+            sourceType = com.autosplit.app.domain.model.CaptureSourceType.UPI_SHARE,
+            sourceApp = "PhonePe",
+            merchant = "Blinkit",
+            description = "Paid to Blinkit",
+            amountPaise = 60_000L,
+            direction = com.autosplit.app.domain.model.TransactionDirection.DEBIT,
+            transactionDateIso = "2026-12-04",
+            externalReference = "UTR99887766"
+        )
+        repo.saveImportedDraftToPrivateInbox("user-a", draftToLink)
+
+        // Link evidence -> still 1 expense, now has attachment and draft is marked LINKED_TO_EXPENSE
+        repo.linkEvidenceToExistingExpense(
+            signedInMemberId = "user-a",
+            expenseId = existingExpense.id,
+            attachment = com.autosplit.app.domain.model.EvidenceAttachment(
+                id = "att-1",
+                sourceType = com.autosplit.app.domain.model.CaptureSourceType.UPI_SHARE,
+                reference = "UTR99887766",
+                uri = null,
+                summary = "PhonePe capture",
+                attachedAtMillis = 1234L
+            ),
+            draftIdToResolve = "draft-link-1"
+        ).getOrThrow()
+
+        val afterLinkLedger = (repo.observeLedger("hh-1", "user-a").first { it is LoadState.Ready } as LoadState.Ready).data
+        assertEquals(1, afterLinkLedger.expenses.size)
+        assertEquals("UTR99887766", afterLinkLedger.expenses.single().evidenceRefs.single().reference)
+
+        // Automation rule: apply category and undo cleanly
+        val ruleDraft = com.autosplit.app.domain.model.ImportedDraftRecord(
+            id = "draft-rule-1",
+            sourceType = com.autosplit.app.domain.model.CaptureSourceType.STATEMENT_ROW,
+            sourceApp = "HDFC",
+            merchant = "BESCOM",
+            description = "BESCOM Bill",
+            amountPaise = 120_000L,
+            direction = com.autosplit.app.domain.model.TransactionDirection.DEBIT,
+            transactionDateIso = "2026-12-04",
+            category = "General"
+        )
+        repo.saveImportedDraftToPrivateInbox("user-a", ruleDraft)
+
+        val rule = com.autosplit.app.domain.model.AutomationRuleRecord(
+            id = "rule-1",
+            name = "BESCOM Utilities",
+            merchantContains = "BESCOM",
+            targetCategory = "Utilities",
+            enabled = true
+        )
+        val affected = repo.saveAutomationRule("user-a", rule)
+        assertEquals(1, affected)
+        assertEquals("Utilities", repo.observePrivateInbox("user-a").first().first { it.id == "draft-rule-1" }.category)
+
+        val reverted = repo.undoAutomationRule("user-a", "rule-1")
+        assertEquals(1, reverted)
+        assertEquals("General", repo.observePrivateInbox("user-a").first().first { it.id == "draft-rule-1" }.category)
+    }
 }

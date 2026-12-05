@@ -12,19 +12,36 @@ import com.autosplit.app.data.repository.AutoSplitRepository
 import com.autosplit.app.data.repository.SyncBannerState
 import com.autosplit.app.data.update.AppUpdateManager
 import com.autosplit.app.domain.LedgerCalculator
+import com.autosplit.app.domain.capture.StatementRowDraft
 import com.autosplit.app.domain.model.ActivityEntry
 import com.autosplit.app.domain.model.AppUpdateInfo
+import com.autosplit.app.domain.model.AutomationRuleRecord
 import com.autosplit.app.domain.model.BalanceSummary
+import com.autosplit.app.domain.model.BillOccurrenceRecord
+import com.autosplit.app.domain.model.BudgetRecord
 import com.autosplit.app.domain.model.CounterpartyBalanceDetail
+import com.autosplit.app.domain.model.CustomCategoryRecord
+import com.autosplit.app.domain.model.EvidenceAttachment
 import com.autosplit.app.domain.model.ExpenseRecord
+import com.autosplit.app.domain.model.ExpenseSplitDetails
+import com.autosplit.app.domain.model.GroupMessageRecord
+import com.autosplit.app.domain.model.GroupRecord
 import com.autosplit.app.domain.model.HouseholdConfig
 import com.autosplit.app.domain.model.HouseholdDefaults
 import com.autosplit.app.domain.model.HouseholdLedgerSnapshot
+import com.autosplit.app.domain.model.ImportedDraftRecord
 import com.autosplit.app.domain.model.LoadState
+import com.autosplit.app.domain.model.MealPollVoteRecord
 import com.autosplit.app.domain.model.Member
 import com.autosplit.app.domain.model.MonthlyRentStatus
+import com.autosplit.app.domain.model.PaymentProvider
 import com.autosplit.app.domain.model.PeriodOverview
+import com.autosplit.app.domain.model.PersonalTxnRecord
+import com.autosplit.app.domain.model.RecurringBillRecord
 import com.autosplit.app.domain.model.RepaymentRecord
+import com.autosplit.app.domain.model.SplitMode
+import com.autosplit.app.domain.model.SplitRulePreset
+import com.autosplit.app.domain.model.TripPoolTxnRecord
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -111,6 +128,98 @@ class AutoSplitViewModel(
     val updateCheckState: StateFlow<UpdateCheckUiState> = _updateCheckState.asStateFlow()
 
     val syncBannerState: StateFlow<SyncBannerState> = repository.syncBannerState
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val privateInboxState: StateFlow<List<ImportedDraftRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val mId = session.signedInMemberId
+            if (mId.isNullOrBlank()) flowOf(emptyList()) else repository.observePrivateInbox(mId)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val automationRulesState: StateFlow<List<AutomationRuleRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val mId = session.signedInMemberId
+            if (mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeAutomationRules(mId)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val groupsState: StateFlow<List<GroupRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val hId = session.householdId
+            val mId = session.signedInMemberId
+            if (hId.isNullOrBlank() || mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeGroups(mId, hId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val groupMessagesState: StateFlow<List<GroupMessageRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val mId = session.signedInMemberId
+            if (mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeGroupMessages(mId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val recurringBillsState: StateFlow<List<RecurringBillRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val hId = session.householdId
+            val mId = session.signedInMemberId
+            if (hId.isNullOrBlank() || mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeRecurringBills(mId, hId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val billOccurrencesState: StateFlow<List<BillOccurrenceRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val hId = session.householdId
+            val mId = session.signedInMemberId
+            if (hId.isNullOrBlank() || mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeBillOccurrences(mId, hId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val mealPollsState: StateFlow<List<MealPollVoteRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val hId = session.householdId
+            val mId = session.signedInMemberId
+            if (hId.isNullOrBlank() || mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeMealPolls(mId, hId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val tripPoolTxnsState: StateFlow<List<TripPoolTxnRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val hId = session.householdId
+            val mId = session.signedInMemberId
+            if (hId.isNullOrBlank() || mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeTripPoolTxns(mId, hId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val personalTxnsState: StateFlow<List<PersonalTxnRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val mId = session.signedInMemberId
+            if (mId.isNullOrBlank()) flowOf(emptyList()) else repository.observePersonalTxns(mId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val budgetsState: StateFlow<List<BudgetRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val mId = session.signedInMemberId
+            if (mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeBudgets(mId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val customCategoriesState: StateFlow<List<CustomCategoryRecord>> = repository.sessionFlow
+        .flatMapLatest { session ->
+            val mId = session.signedInMemberId
+            if (mId.isNullOrBlank()) flowOf(emptyList()) else repository.observeCustomCategories(mId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val ledgerState: StateFlow<LoadState<HouseholdLedgerSnapshot>> = repository.sessionFlow
@@ -341,7 +450,20 @@ class AutoSplitViewModel(
         amountPaise: Long,
         payerId: String,
         purchaseDateIso: String,
-        orderedParticipantIds: List<String>
+        orderedParticipantIds: List<String>,
+        splitMode: SplitMode = SplitMode.EQUAL,
+        customShares: Map<String, Long>? = null,
+        payerContributions: Map<String, Long> = emptyMap(),
+        splitDetails: ExpenseSplitDetails? = null,
+        category: String = "General",
+        merchant: String? = null,
+        notes: String? = null,
+        evidenceRefs: List<EvidenceAttachment> = emptyList(),
+        groupId: String? = null,
+        collectionName: String? = null,
+        currencyCode: String = HouseholdDefaults.CURRENCY,
+        originalAmountMinor: Long? = null,
+        fxRateMicros: Long? = null
     ): Result<Boolean> {
         return repository.saveExpense(
             householdId = householdId,
@@ -351,7 +473,20 @@ class AutoSplitViewModel(
             amountPaise = amountPaise,
             payerId = payerId,
             purchaseDateIso = purchaseDateIso,
-            orderedParticipantIds = orderedParticipantIds
+            orderedParticipantIds = orderedParticipantIds,
+            splitMode = splitMode,
+            customShares = customShares,
+            payerContributions = payerContributions,
+            splitDetails = splitDetails,
+            category = category,
+            merchant = merchant,
+            notes = notes,
+            evidenceRefs = evidenceRefs,
+            groupId = groupId,
+            collectionName = collectionName,
+            currencyCode = currencyCode,
+            originalAmountMinor = originalAmountMinor,
+            fxRateMicros = fxRateMicros
         )
     }
 
@@ -363,7 +498,14 @@ class AutoSplitViewModel(
         newAmountPaise: Long,
         newPayerId: String,
         newPurchaseDateIso: String,
-        orderedParticipantIds: List<String>
+        orderedParticipantIds: List<String>,
+        splitMode: SplitMode = SplitMode.EQUAL,
+        customShares: Map<String, Long>? = null,
+        payerContributions: Map<String, Long> = emptyMap(),
+        splitDetails: ExpenseSplitDetails? = null,
+        category: String = "General",
+        merchant: String? = null,
+        notes: String? = null
     ): Result<Unit> {
         return repository.editExpense(
             householdId = householdId,
@@ -373,9 +515,112 @@ class AutoSplitViewModel(
             newAmountPaise = newAmountPaise,
             newPayerId = newPayerId,
             newPurchaseDateIso = newPurchaseDateIso,
-            orderedParticipantIds = orderedParticipantIds
+            orderedParticipantIds = orderedParticipantIds,
+            splitMode = splitMode,
+            customShares = customShares,
+            payerContributions = payerContributions,
+            splitDetails = splitDetails,
+            category = category,
+            merchant = merchant,
+            notes = notes
         )
     }
+
+    suspend fun saveSplitRule(
+        householdId: String,
+        signedInMemberId: String,
+        name: String,
+        splitMode: SplitMode,
+        weightsOrBps: Map<String, Long>,
+        excludedMemberIds: Set<String>
+    ): Result<SplitRulePreset> {
+        return repository.saveSplitRule(
+            householdId = householdId,
+            signedInMemberId = signedInMemberId,
+            name = name,
+            splitMode = splitMode,
+            weightsOrBps = weightsOrBps,
+            excludedMemberIds = excludedMemberIds
+        )
+    }
+
+    suspend fun deleteSplitRule(signedInMemberId: String, ruleId: String) {
+        repository.deleteSplitRule(signedInMemberId, ruleId)
+    }
+
+    suspend fun saveImportedDraftToPrivateInbox(signedInMemberId: String, draft: ImportedDraftRecord): ImportedDraftRecord {
+        return repository.saveImportedDraftToPrivateInbox(signedInMemberId, draft)
+    }
+
+    suspend fun saveStatementRowsToPrivateInbox(
+        signedInMemberId: String,
+        rows: List<StatementRowDraft>,
+        sourceLabel: String
+    ): Int {
+        return repository.saveStatementRowsToPrivateInbox(signedInMemberId, rows, sourceLabel)
+    }
+
+    suspend fun linkEvidenceToExistingExpense(
+        signedInMemberId: String,
+        expenseId: String,
+        attachment: EvidenceAttachment,
+        draftIdToResolve: String? = null
+    ): Result<Unit> {
+        return repository.linkEvidenceToExistingExpense(signedInMemberId, expenseId, attachment, draftIdToResolve)
+    }
+
+    suspend fun markDraftShared(
+        signedInMemberId: String,
+        draftId: String,
+        asRepayment: Boolean,
+        linkedRecordId: String? = null
+    ) {
+        repository.markDraftShared(signedInMemberId, draftId, asRepayment, linkedRecordId)
+    }
+
+    suspend fun dismissImportedDraft(signedInMemberId: String, draftId: String) {
+        repository.dismissImportedDraft(signedInMemberId, draftId)
+    }
+
+    suspend fun saveAutomationRule(signedInMemberId: String, rule: AutomationRuleRecord): Int {
+        return repository.saveAutomationRule(signedInMemberId, rule)
+    }
+
+    suspend fun toggleAutomationRule(signedInMemberId: String, ruleId: String, enabled: Boolean) {
+        repository.toggleAutomationRule(signedInMemberId, ruleId, enabled)
+    }
+
+    suspend fun undoAutomationRule(signedInMemberId: String, ruleId: String): Int {
+        return repository.undoAutomationRule(signedInMemberId, ruleId)
+    }
+
+    suspend fun deleteAutomationRule(signedInMemberId: String, ruleId: String) {
+        repository.deleteAutomationRule(signedInMemberId, ruleId)
+    }
+
+    suspend fun saveGroup(signedInMemberId: String, group: GroupRecord) = repository.saveGroup(signedInMemberId, group)
+    suspend fun deleteGroup(signedInMemberId: String, groupId: String) = repository.deleteGroup(signedInMemberId, groupId)
+    suspend fun sendGroupMessage(signedInMemberId: String, message: GroupMessageRecord) = repository.sendGroupMessage(signedInMemberId, message)
+
+    suspend fun saveRecurringBill(signedInMemberId: String, bill: RecurringBillRecord) = repository.saveRecurringBill(signedInMemberId, bill)
+    suspend fun deleteRecurringBill(signedInMemberId: String, billId: String) = repository.deleteRecurringBill(signedInMemberId, billId)
+    suspend fun triggerRecurringBillOccurrence(signedInMemberId: String, bill: RecurringBillRecord) = repository.triggerRecurringBillOccurrence(signedInMemberId, bill)
+    suspend fun markBillOccurrenceMemberPaid(signedInMemberId: String, occurrence: BillOccurrenceRecord, memberId: String, paid: Boolean) =
+        repository.markBillOccurrenceMemberPaid(signedInMemberId, occurrence, memberId, paid)
+
+    suspend fun voteMealPoll(signedInMemberId: String, vote: MealPollVoteRecord) = repository.voteMealPoll(signedInMemberId, vote)
+    suspend fun addTripPoolTxn(signedInMemberId: String, txn: TripPoolTxnRecord) = repository.addTripPoolTxn(signedInMemberId, txn)
+
+    suspend fun savePersonalTxn(signedInMemberId: String, txn: PersonalTxnRecord) = repository.savePersonalTxn(signedInMemberId, txn)
+    suspend fun deletePersonalTxn(signedInMemberId: String, txnId: String) = repository.deletePersonalTxn(signedInMemberId, txnId)
+    suspend fun saveBudget(signedInMemberId: String, budget: BudgetRecord) = repository.saveBudget(signedInMemberId, budget)
+    suspend fun deleteBudget(signedInMemberId: String, monthKey: String, category: String) = repository.deleteBudget(signedInMemberId, monthKey, category)
+
+    suspend fun saveCustomCategory(signedInMemberId: String, category: CustomCategoryRecord) = repository.saveCustomCategory(signedInMemberId, category)
+    suspend fun deleteCustomCategory(signedInMemberId: String, categoryName: String) = repository.deleteCustomCategory(signedInMemberId, categoryName)
+
+    suspend fun importSplitwiseExpenses(householdId: String, signedInMemberId: String, expensesToImport: List<ExpenseRecord>): Int =
+        repository.importSplitwiseExpenses(householdId, signedInMemberId, expensesToImport)
 
     suspend fun deleteExpense(
         householdId: String,
@@ -395,7 +640,8 @@ class AutoSplitViewModel(
         clientOperationId: String,
         toMemberId: String,
         amountPaise: Long,
-        externalReference: String?
+        externalReference: String?,
+        paymentProvider: PaymentProvider = PaymentProvider.UPI_MANUAL
     ): Result<Boolean> {
         return repository.reportUpiSettlementPaid(
             householdId = householdId,
@@ -403,7 +649,8 @@ class AutoSplitViewModel(
             clientOperationId = clientOperationId,
             toMemberId = toMemberId,
             amountPaise = amountPaise,
-            externalReference = externalReference
+            externalReference = externalReference,
+            paymentProvider = paymentProvider
         )
     }
 

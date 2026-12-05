@@ -13,6 +13,7 @@ import com.autosplit.app.domain.model.MemberBalance
 import com.autosplit.app.domain.model.PeriodOverview
 import com.autosplit.app.domain.model.RepaymentConfirmationStatus
 import com.autosplit.app.domain.model.RepaymentRecord
+import com.autosplit.app.domain.model.SimplifiedTransfer
 import java.time.Instant
 import java.time.ZoneId
 
@@ -78,9 +79,60 @@ object LedgerCalculator {
     }
 
     /**
+     * Resolves an expense (single or multi-payer) into deterministic pairwise debt edges
+     * `(debtorId, creditorId) -> amountPaise`.
+     * For single-payer expenses, every non-payer participant owes their share directly to the payer.
+     * For multi-payer expenses, members with `paid < share` settle deterministically with members with `paid > share`.
+     */
+    internal fun computeExpensePairwiseEdges(expense: ExpenseRecord): List<Triple<String, String, Long>> {
+        val payers = expense.effectivePayerContributions()
+        if (payers.size == 1) {
+            val solePayer = payers.keys.first()
+            return expense.participantShares.entries
+                .filter { (uid, share) -> uid != solePayer && share > 0L }
+                .sortedBy { it.key }
+                .map { (uid, share) -> Triple(uid, solePayer, share) }
+        }
+
+        val allIds = (payers.keys + expense.participantShares.keys).sorted()
+        val debtors = mutableListOf<Pair<String, Long>>()
+        val creditors = mutableListOf<Pair<String, Long>>()
+        allIds.forEach { uid ->
+            val net = (payers[uid] ?: 0L) - (expense.participantShares[uid] ?: 0L)
+            when {
+                net < 0L -> debtors += uid to (-net)
+                net > 0L -> creditors += uid to net
+            }
+        }
+
+        val edges = mutableListOf<Triple<String, String, Long>>()
+        var di = 0
+        var ci = 0
+        var dRem = debtors.getOrNull(0)?.second ?: 0L
+        var cRem = creditors.getOrNull(0)?.second ?: 0L
+
+        while (di < debtors.size && ci < creditors.size) {
+            val transfer = minOf(dRem, cRem)
+            if (transfer > 0L) {
+                edges += Triple(debtors[di].first, creditors[ci].first, transfer)
+            }
+            dRem -= transfer
+            cRem -= transfer
+            if (dRem == 0L) {
+                di++
+                dRem = debtors.getOrNull(di)?.second ?: 0L
+            }
+            if (cRem == 0L) {
+                ci++
+                cRem = creditors.getOrNull(ci)?.second ?: 0L
+            }
+        }
+        return edges
+    }
+
+    /**
      * Computes pairwise net balances relative to [signedInMemberId] from real persisted expenses
-     * and CONFIRMED repayments only. AWAITING_CONFIRMATION / NOT_RECEIVED / FAILED repayments
-     * never reduce balances, while pending reports remain visible so senders do not pay twice.
+     * and CONFIRMED repayments only, plus an optional minimum-transfer simplified settlement plan.
      */
     fun computeBalances(
         members: List<Member>,
@@ -94,16 +146,14 @@ object LedgerCalculator {
             .toMutableMap()
 
         expenses.forEach { expense ->
-            if (expense.payerId == signedInMemberId) {
-                expense.participantShares.forEach { (participantId, sharePaise) ->
-                    if (participantId != signedInMemberId && netOwedToMe.containsKey(participantId)) {
-                        netOwedToMe[participantId] = (netOwedToMe[participantId] ?: 0L) + sharePaise
+            computeExpensePairwiseEdges(expense).forEach { (debtorId, creditorId, amount) ->
+                when {
+                    creditorId == signedInMemberId && netOwedToMe.containsKey(debtorId) -> {
+                        netOwedToMe[debtorId] = (netOwedToMe[debtorId] ?: 0L) + amount
                     }
-                }
-            } else if (netOwedToMe.containsKey(expense.payerId)) {
-                val myShare = expense.participantShares[signedInMemberId] ?: 0L
-                if (myShare > 0L) {
-                    netOwedToMe[expense.payerId] = (netOwedToMe[expense.payerId] ?: 0L) - myShare
+                    debtorId == signedInMemberId && netOwedToMe.containsKey(creditorId) -> {
+                        netOwedToMe[creditorId] = (netOwedToMe[creditorId] ?: 0L) - amount
+                    }
                 }
             }
         }
@@ -139,11 +189,76 @@ object LedgerCalculator {
                 (it.fromMemberId == signedInMemberId || it.toMemberId == signedInMemberId)
         }.sortedByDescending { it.createdAtMillis }
 
+        val simplified = computeSimplifiedDebts(members, expenses, repayments)
+
         return BalanceSummary(
             youOwe = youOwe.sortedByDescending { it.amountPaise },
             owedToYou = owedToYou.sortedByDescending { it.amountPaise },
-            pendingSettlements = pending
+            pendingSettlements = pending,
+            simplifiedTransfers = simplified
         )
+    }
+
+    /**
+     * Computes an optional minimum-transfer settlement plan across all [members]
+     * while preserving every member's exact net balance from [expenses] and CONFIRMED [repayments].
+     */
+    fun computeSimplifiedDebts(
+        members: List<Member>,
+        expenses: List<ExpenseRecord>,
+        repayments: List<RepaymentRecord>
+    ): List<SimplifiedTransfer> {
+        val memberById = members.associateBy { it.id }
+        val netByMember = members.associate { it.id to 0L }.toMutableMap()
+
+        expenses.forEach { expense ->
+            computeExpensePairwiseEdges(expense).forEach { (debtorId, creditorId, amount) ->
+                if (debtorId in netByMember && creditorId in netByMember) {
+                    netByMember[debtorId] = (netByMember[debtorId] ?: 0L) - amount
+                    netByMember[creditorId] = (netByMember[creditorId] ?: 0L) + amount
+                }
+            }
+        }
+
+        repayments.forEach { rep ->
+            if (rep.confirmationStatus != RepaymentConfirmationStatus.CONFIRMED) return@forEach
+            if (rep.fromMemberId in netByMember && rep.toMemberId in netByMember) {
+                netByMember[rep.fromMemberId] = (netByMember[rep.fromMemberId] ?: 0L) + rep.amountPaise
+                netByMember[rep.toMemberId] = (netByMember[rep.toMemberId] ?: 0L) - rep.amountPaise
+            }
+        }
+
+        val debtors = netByMember.entries
+            .filter { it.value < 0L }
+            .map { it.key to (-it.value) }
+            .sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first })
+            .toMutableList()
+        val creditors = netByMember.entries
+            .filter { it.value > 0L }
+            .map { it.key to it.value }
+            .sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first })
+            .toMutableList()
+
+        val transfers = mutableListOf<SimplifiedTransfer>()
+        var di = 0
+        var ci = 0
+        while (di < debtors.size && ci < creditors.size) {
+            val (debtorId, debtAmt) = debtors[di]
+            val (creditorId, creditAmt) = creditors[ci]
+            val transfer = minOf(debtAmt, creditAmt)
+            if (transfer > 0L) {
+                val fromM = memberById[debtorId]
+                val toM = memberById[creditorId]
+                if (fromM != null && toM != null) {
+                    transfers += SimplifiedTransfer(fromM, toM, transfer)
+                }
+            }
+            val nextDebt = debtAmt - transfer
+            val nextCredit = creditAmt - transfer
+            if (nextDebt == 0L) di++ else debtors[di] = debtorId to nextDebt
+            if (nextCredit == 0L) ci++ else creditors[ci] = creditorId to nextCredit
+        }
+        return transfers
     }
 
     fun computeCounterpartyDetail(
@@ -156,21 +271,16 @@ object LedgerCalculator {
         val contributing = mutableListOf<ContributingExpenseItem>()
 
         expenses.sortedByDescending { it.purchaseDateIso }.forEach { expense ->
-            when {
-                expense.payerId == signedInMemberId -> {
-                    val theirShare = expense.participantShares[counterparty.id] ?: 0L
-                    if (theirShare > 0L) {
-                        netPaise += theirShare
-                        contributing += ContributingExpenseItem(expense, netImpactOnMePaise = theirShare)
-                    }
+            var expenseImpact = 0L
+            computeExpensePairwiseEdges(expense).forEach { (debtorId, creditorId, amount) ->
+                when {
+                    creditorId == signedInMemberId && debtorId == counterparty.id -> expenseImpact += amount
+                    debtorId == signedInMemberId && creditorId == counterparty.id -> expenseImpact -= amount
                 }
-                expense.payerId == counterparty.id -> {
-                    val myShare = expense.participantShares[signedInMemberId] ?: 0L
-                    if (myShare > 0L) {
-                        netPaise -= myShare
-                        contributing += ContributingExpenseItem(expense, netImpactOnMePaise = -myShare)
-                    }
-                }
+            }
+            if (expenseImpact != 0L) {
+                netPaise += expenseImpact
+                contributing += ContributingExpenseItem(expense, netImpactOnMePaise = expenseImpact)
             }
         }
 

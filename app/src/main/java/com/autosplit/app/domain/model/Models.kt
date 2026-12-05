@@ -14,9 +14,18 @@ enum class SyncStatus {
     SYNC_FAILED
 }
 
+enum class SplitMode(val label: String) {
+    EQUAL("Equal"),
+    EXACT("Exact"),
+    PERCENTAGE("%"),
+    SHARES("Shares"),
+    ITEMISED("Items")
+}
+
 enum class PaymentProvider {
     UPI_MANUAL,
-    CASHFREE
+    CASHFREE,
+    CASH
 }
 
 enum class RepaymentConfirmationStatus {
@@ -30,6 +39,224 @@ enum class RentPaymentStatus {
     UNPAID,
     PAID
 }
+
+enum class CaptureSourceType(val label: String) {
+    UPI_SHARE("UPI Share"),
+    RECEIPT_OCR("Receipt Photo"),
+    STATEMENT_ROW("Statement"),
+    ORDER_INVOICE("Order Invoice"),
+    SMS_PASTE("Bank Alert")
+}
+
+enum class TransactionDirection(val label: String) {
+    DEBIT("Debit"),
+    CREDIT("Credit"),
+    TRANSFER("Transfer")
+}
+
+enum class ImportedDraftStatus {
+    PRIVATE_INBOX,
+    LINKED_TO_EXPENSE,
+    SHARED_AS_EXPENSE,
+    SHARED_AS_REPAYMENT,
+    DISMISSED
+}
+
+data class EvidenceAttachment(
+    val id: String,
+    val sourceType: CaptureSourceType,
+    val reference: String?,
+    val uri: String?,
+    val summary: String,
+    val attachedAtMillis: Long
+)
+
+data class ImportedDraftRecord(
+    val id: String,
+    val sourceType: CaptureSourceType,
+    val sourceApp: String?,
+    val merchant: String?,
+    val description: String,
+    val amountPaise: Long?,
+    val direction: TransactionDirection,
+    val transactionDateIso: String,
+    val category: String = "General",
+    val externalReference: String? = null,
+    val evidenceUri: String? = null,
+    val rawText: String = "",
+    val splitDetails: ExpenseSplitDetails? = null,
+    val uncertainFields: Set<String> = emptySet(),
+    val reconciliationDiffPaise: Long = 0L,
+    val status: ImportedDraftStatus = ImportedDraftStatus.PRIVATE_INBOX,
+    val linkedExpenseId: String? = null,
+    val appliedRuleId: String? = null,
+    val previousCategoryBeforeRule: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class AutomationRuleRecord(
+    val id: String,
+    val name: String,
+    val merchantContains: String,
+    val sourceContains: String? = null,
+    val minAmountPaise: Long? = null,
+    val maxAmountPaise: Long? = null,
+    val targetCategory: String,
+    val suggestHouseholdShare: Boolean = true,
+    val enabled: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+enum class GroupType(val label: String) {
+    HOUSEHOLD("Household"),
+    PERSONAL("Personal"),
+    COUPLE("Couple"),
+    TRIP("Trip"),
+    GENERAL("General")
+}
+
+enum class GroupRole {
+    EQUAL,
+    OWNER,
+    ADMIN,
+    MEMBER
+}
+
+data class GroupRecord(
+    val id: String,
+    val householdId: String,
+    val name: String,
+    val type: GroupType,
+    val inviteCode: String? = null,
+    val createdByUserId: String,
+    val memberIds: List<String> = emptyList(),
+    val memberRoles: Map<String, GroupRole> = emptyMap(),
+    val collections: List<String> = emptyList(),
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class GroupMessageRecord(
+    val id: String,
+    val groupId: String,
+    val senderUserId: String,
+    val senderName: String,
+    val body: String,
+    val collectionTag: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+enum class RecurringCadence(val label: String) {
+    MONTHLY("Monthly"),
+    WEEKLY("Weekly"),
+    CUSTOM_DAYS("Custom days")
+}
+
+enum class RecurringActionMode(val label: String) {
+    REMINDER_ONLY("Reminder only"),
+    AUTO_CREATE_EXPENSE("Auto-create expense")
+}
+
+data class RecurringBillRecord(
+    val id: String,
+    val householdId: String,
+    val title: String,
+    val category: String = "Utilities",
+    val amountPaise: Long,
+    val cadence: RecurringCadence = RecurringCadence.MONTHLY,
+    val customIntervalDays: Int = 30,
+    val nextDueDateIso: String,
+    val actionMode: RecurringActionMode = RecurringActionMode.REMINDER_ONLY,
+    val paidByMemberId: String,
+    val participantIds: List<String>,
+    val reminderDaysCsv: String = "1,3,5",
+    val remindersEnabled: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class BillOccurrenceRecord(
+    val id: String,
+    val billId: String,
+    val householdId: String,
+    val occurrenceKey: String,
+    val dueDateIso: String,
+    val amountPaise: Long,
+    val statusByMember: Map<String, Boolean> = emptyMap(),
+    val linkedExpenseId: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+enum class MealSlot(val label: String) {
+    BREAKFAST("Breakfast"),
+    LUNCH("Lunch"),
+    DINNER("Dinner")
+}
+
+data class MealPollVoteRecord(
+    val id: String,
+    val householdId: String,
+    val pollDateIso: String,
+    val slot: MealSlot,
+    val memberId: String,
+    val attending: Boolean,
+    val note: String? = null,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+enum class TripPoolTxnType(val label: String) {
+    CONTRIBUTION("Contribution into pool"),
+    POOL_SPEND("Paid from pool")
+}
+
+data class TripPoolTxnRecord(
+    val id: String,
+    val groupId: String,
+    val householdId: String,
+    val type: TripPoolTxnType,
+    val memberId: String,
+    val description: String,
+    val amountPaise: Long,
+    val txnDateIso: String,
+    val currencyCode: String = "INR",
+    val originalAmountMinor: Long? = null,
+    val fxRateMicros: Long? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+enum class PersonalAccountType(val label: String) {
+    BANK("Bank"),
+    SALARY("Salary"),
+    UPI("UPI"),
+    CASH("Cash"),
+    CARD("Card")
+}
+
+data class PersonalTxnRecord(
+    val id: String,
+    val accountName: String,
+    val accountType: PersonalAccountType,
+    val direction: TransactionDirection,
+    val category: String,
+    val description: String,
+    val amountPaise: Long,
+    val txnDateIso: String,
+    val notes: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class BudgetRecord(
+    val id: String,
+    val monthKey: String,
+    val category: String,
+    val limitPaise: Long,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class CustomCategoryRecord(
+    val id: String,
+    val name: String,
+    val colorHex: String = "#1D4ED8",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
 
 data class HouseholdConfig(
     val id: String,
@@ -50,6 +277,34 @@ data class Member(
     val isSignedInUser: Boolean,
     val upiId: String? = null,
     val qrStoragePath: String? = null
+)
+
+data class ExpenseLineItemRecord(
+    val id: String,
+    val name: String,
+    val quantity: Int = 1,
+    val lineTotalPaise: Long,
+    val memberWeights: Map<String, Long>
+)
+
+data class ExpenseSplitDetails(
+    val items: List<ExpenseLineItemRecord> = emptyList(),
+    val taxPaise: Long = 0L,
+    val deliveryPaise: Long = 0L,
+    val tipPaise: Long = 0L,
+    val discountPaise: Long = 0L,
+    val weightsOrBps: Map<String, Long> = emptyMap(),
+    val ruleName: String? = null
+)
+
+data class SplitRulePreset(
+    val id: String,
+    val householdId: String,
+    val name: String,
+    val splitMode: SplitMode,
+    val weightsOrBps: Map<String, Long>,
+    val excludedMemberIds: Set<String> = emptySet(),
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 
 data class ExpenseEditRecord(
@@ -84,6 +339,18 @@ data class ExpenseRecord(
     val recordedById: String,
     val purchaseDateIso: String,
     val participantShares: Map<String, Long>,
+    val payerContributions: Map<String, Long> = emptyMap(),
+    val splitMode: SplitMode = SplitMode.EQUAL,
+    val splitDetails: ExpenseSplitDetails? = null,
+    val category: String = "General",
+    val merchant: String? = null,
+    val notes: String? = null,
+    val evidenceRefs: List<EvidenceAttachment> = emptyList(),
+    val groupId: String? = null,
+    val collectionName: String? = null,
+    val currencyCode: String = HouseholdDefaults.CURRENCY,
+    val originalAmountMinor: Long? = null,
+    val fxRateMicros: Long? = null,
     val version: Int = 1,
     val createdAtMillis: Long,
     val syncStatus: SyncStatus,
@@ -92,7 +359,12 @@ data class ExpenseRecord(
     val syncError: String? = null,
     val syncSeq: Long = 0L,
     val deletedAtIso: String? = null
-)
+) {
+    fun effectivePayerContributions(): Map<String, Long> {
+        val positive = payerContributions.filterValues { it > 0L }
+        return if (positive.isNotEmpty()) positive else mapOf(payerId to amountPaise)
+    }
+}
 
 data class ExpenseFeedPage(
     val items: List<ExpenseRecord>,
@@ -173,10 +445,17 @@ data class MemberBalance(
     val amountPaise: Long
 )
 
+data class SimplifiedTransfer(
+    val fromMember: Member,
+    val toMember: Member,
+    val amountPaise: Long
+)
+
 data class BalanceSummary(
     val youOwe: List<MemberBalance>,
     val owedToYou: List<MemberBalance>,
-    val pendingSettlements: List<RepaymentRecord> = emptyList()
+    val pendingSettlements: List<RepaymentRecord> = emptyList(),
+    val simplifiedTransfers: List<SimplifiedTransfer> = emptyList()
 ) {
     val isEmpty: Boolean
         get() = youOwe.isEmpty() && owedToYou.isEmpty() && pendingSettlements.isEmpty()
@@ -210,6 +489,7 @@ data class HouseholdLedgerSnapshot(
     val repayments: List<RepaymentRecord>,
     val currentMonthRentStatus: MonthlyRentStatus,
     val allRentStatuses: List<MonthlyRentStatus> = emptyList(),
+    val splitRules: List<SplitRulePreset> = emptyList(),
     val pendingOperationsCount: Int = 0
 )
 

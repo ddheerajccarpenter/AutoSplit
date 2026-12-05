@@ -46,7 +46,10 @@ class AutoSplitApplication : Application() {
             .addMigrations(
                 AutoSplitDatabase.MIGRATION_1_2,
                 AutoSplitDatabase.MIGRATION_2_3,
-                AutoSplitDatabase.MIGRATION_3_4
+                AutoSplitDatabase.MIGRATION_3_4,
+                AutoSplitDatabase.MIGRATION_4_5,
+                AutoSplitDatabase.MIGRATION_5_6,
+                AutoSplitDatabase.MIGRATION_6_7
             )
             .build()
 

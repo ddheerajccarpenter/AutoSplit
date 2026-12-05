@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeBalances,
+  computeItemisedSharesInPaise,
   createSaveAttempt,
   formatMemberLabel,
   formatPaiseToRupees,
   parseRupeesToPaise,
   sortActivityNewestFirst,
+  splitByPercentagesInPaise,
+  splitByWeightsInPaise,
   splitEquallyInPaise,
   type ExpenseRecord,
   type Member,
@@ -131,4 +134,43 @@ test('preserves historical member label fallback and save attempt idempotency ID
   let seq = 0;
   const attempt = createSaveAttempt(() => `uuid-${++seq}`);
   assert.deepEqual(attempt, { expenseId: 'uuid-1', clientOperationId: 'uuid-2' });
+});
+
+test('computes itemised multi-payer split (₹180 + ₹120 + ₹30 delivery, A pays ₹200, B pays ₹130 -> B owes A ₹2)', () => {
+  const itemised = computeItemisedSharesInPaise(
+    [
+      { id: 'i1', name: 'Dish A', quantity: 1, lineTotalPaise: 18000, memberWeights: { A: 1 } },
+      { id: 'i2', name: 'Dish B', quantity: 1, lineTotalPaise: 12000, memberWeights: { B: 1 } }
+    ],
+    { deliveryPaise: 3000 }
+  );
+  assert.equal(itemised.grandTotalPaise, 33000);
+  assert.deepEqual(itemised.finalShares, { A: 19800, B: 13200 });
+
+  const exp: ExpenseRecord = {
+    id: 'e-item',
+    clientOperationId: 'op-item',
+    householdId: 'h1',
+    description: 'Swiggy order',
+    amountPaise: 33000,
+    payerId: 'A',
+    recordedById: 'A',
+    purchaseDateIso: '2026-12-05',
+    participantShares: itemised.finalShares,
+    payerContributions: { A: 20000, B: 13000 },
+    splitMode: 'ITEMISED',
+    version: 1,
+    createdAt: '2026-12-05T10:00:00Z'
+  };
+  const balB = computeBalances(members, 'B', [exp], []);
+  assert.equal(balB.youOwe.length, 1);
+  assert.equal(balB.youOwe[0].member.id, 'A');
+  assert.equal(balB.youOwe[0].amountPaise, 200);
+});
+
+test('splits by percentage and weights consistently with exact integer sum', () => {
+  const pct = splitByPercentagesInPaise(10000, { A: 3334, B: 3333, C: 3333 });
+  assert.equal(Object.values(pct).reduce((a, b) => a + b, 0), 10000);
+  const weighted = splitByWeightsInPaise(4000, { A: 200, B: 100, C: 100 });
+  assert.deepEqual(weighted, { A: 2000, B: 1000, C: 1000 });
 });

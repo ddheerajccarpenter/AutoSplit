@@ -485,7 +485,14 @@ private fun PurchaseActivityCard(
     onDirectEdit: () -> Unit
 ) {
     val expense = entry.expense
-    val payerName = memberDisplay(membersById, expense.payerId, signedInMemberId)
+    val contrib = expense.effectivePayerContributions()
+    val payerName = if (contrib.size > 1) {
+        contrib.keys.sorted().joinToString(" & ") { uid ->
+            memberDisplay(membersById, uid, signedInMemberId)
+        }
+    } else {
+        memberDisplay(membersById, expense.payerId, signedInMemberId)
+    }
     val myShare = expense.participantShares[signedInMemberId] ?: 0L
     val canEdit = expense.recordedById == signedInMemberId
 

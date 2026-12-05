@@ -2,6 +2,8 @@ package com.autosplit.app
 
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -12,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -19,9 +22,17 @@ import com.autosplit.app.navigation.AutoSplitAppRoot
 import com.autosplit.app.ui.AutoSplitViewModel
 import com.autosplit.app.ui.theme.AutoSplitTheme
 
+data class SharedCapturePayload(
+    val id: Long = System.currentTimeMillis(),
+    val text: String? = null,
+    val streamUri: Uri? = null,
+    val mimeType: String? = null
+)
+
 class MainActivity : ComponentActivity() {
 
     private var addExpenseShortcutCounter by mutableIntStateOf(0)
+    private var sharedCapturePayload by mutableStateOf<SharedCapturePayload?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,7 +76,9 @@ class MainActivity : ComponentActivity() {
                 AutoSplitAppRoot(
                     repository = app.repository,
                     viewModel = autoSplitViewModel,
-                    shortcutAddExpenseTrigger = addExpenseShortcutCounter
+                    shortcutAddExpenseTrigger = addExpenseShortcutCounter,
+                    sharedCapturePayload = sharedCapturePayload,
+                    onConsumeSharedPayload = { sharedCapturePayload = null }
                 )
             }
         }
@@ -78,9 +91,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeShortcutIntent(intent: Intent?) {
-        if (intent?.action == ACTION_ADD_EXPENSE) {
+        if (intent == null) return
+        if (intent.action == ACTION_ADD_EXPENSE) {
             addExpenseShortcutCounter++
             intent.action = null
+            return
+        }
+        if (intent.action == Intent.ACTION_SEND) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }
+            val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (sharedText != null || streamUri != null) {
+                sharedCapturePayload = SharedCapturePayload(
+                    id = System.nanoTime(),
+                    text = sharedText,
+                    streamUri = streamUri,
+                    mimeType = intent.type
+                )
+                intent.action = null
+            }
         }
     }
 

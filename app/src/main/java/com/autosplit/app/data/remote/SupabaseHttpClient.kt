@@ -2,6 +2,10 @@ package com.autosplit.app.data.remote
 
 import com.autosplit.app.BuildConfig
 import com.autosplit.app.core.time.PeriodFilter
+import com.autosplit.app.data.repository.decodePayerContributionsJson
+import com.autosplit.app.data.repository.decodeSplitDetailsJson
+import com.autosplit.app.data.repository.encodePayerContributionsJson
+import com.autosplit.app.data.repository.encodeSplitDetailsJson
 import com.autosplit.app.domain.model.ExpenseEditRecord
 import com.autosplit.app.domain.model.ExpenseFeedPage
 import com.autosplit.app.domain.model.ExpenseRecord
@@ -14,6 +18,7 @@ import com.autosplit.app.domain.model.PaymentProvider
 import com.autosplit.app.domain.model.RentPaymentStatus
 import com.autosplit.app.domain.model.RepaymentConfirmationStatus
 import com.autosplit.app.domain.model.RepaymentRecord
+import com.autosplit.app.domain.model.SplitMode
 import com.autosplit.app.domain.model.SyncStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -513,7 +518,9 @@ class SupabaseRemoteClient(
                     put(JSONObject().put("user_id", uid).put("share_paise", share))
                 }
             }
-            val body = JSONObject()
+            val payersArr = JSONArray(encodePayerContributionsJson(expense.effectivePayerContributions()))
+            val detailsObj = expense.splitDetails?.let { JSONObject(encodeSplitDetailsJson(it)) } ?: JSONObject.NULL
+            val fullBody = JSONObject()
                 .put("p_expense_id", expense.id)
                 .put("p_household_id", expense.householdId)
                 .put("p_client_operation_id", expense.clientOperationId)
@@ -522,14 +529,41 @@ class SupabaseRemoteClient(
                 .put("p_payer_user_id", expense.payerId)
                 .put("p_purchase_date", expense.purchaseDateIso)
                 .put("p_shares", sharesJson)
+                .put("p_split_mode", expense.splitMode.name)
+                .put("p_payer_contributions", payersArr)
+                .put("p_split_details", detailsObj)
+                .put("p_category", expense.category)
+                .put("p_merchant", expense.merchant ?: JSONObject.NULL)
+                .put("p_notes", expense.notes ?: JSONObject.NULL)
                 .toString()
 
-            val res = transport.request(
+            var res = transport.request(
                 "POST",
                 "$baseUrl/rest/v1/rpc/create_expense_atomic",
                 baseHeaders(accessToken),
-                body
+                fullBody
             )
+            if (res.statusCode == 404 && res.body.contains("PGRST202") &&
+                expense.splitMode == SplitMode.EQUAL &&
+                expense.payerContributions.size <= 1
+            ) {
+                val legacyBody = JSONObject()
+                    .put("p_expense_id", expense.id)
+                    .put("p_household_id", expense.householdId)
+                    .put("p_client_operation_id", expense.clientOperationId)
+                    .put("p_description", expense.description)
+                    .put("p_amount_paise", expense.amountPaise)
+                    .put("p_payer_user_id", expense.payerId)
+                    .put("p_purchase_date", expense.purchaseDateIso)
+                    .put("p_shares", sharesJson)
+                    .toString()
+                res = transport.request(
+                    "POST",
+                    "$baseUrl/rest/v1/rpc/create_expense_atomic",
+                    baseHeaders(accessToken),
+                    legacyBody
+                )
+            }
             if (res.statusCode !in 200..299) return mapFailure(res)
             val trimmed = res.body.trim()
             val committed = if (trimmed.startsWith("{")) {
@@ -559,7 +593,9 @@ class SupabaseRemoteClient(
                     put(JSONObject().put("user_id", uid).put("share_paise", share))
                 }
             }
-            val body = JSONObject()
+            val payersArr = JSONArray(encodePayerContributionsJson(expense.effectivePayerContributions()))
+            val detailsObj = expense.splitDetails?.let { JSONObject(encodeSplitDetailsJson(it)) } ?: JSONObject.NULL
+            val fullBody = JSONObject()
                 .put("p_expense_id", expense.id)
                 .put("p_expected_version", expectedVersion)
                 .put("p_description", expense.description)
@@ -567,13 +603,39 @@ class SupabaseRemoteClient(
                 .put("p_payer_user_id", expense.payerId)
                 .put("p_purchase_date", expense.purchaseDateIso)
                 .put("p_shares", sharesJson)
+                .put("p_split_mode", expense.splitMode.name)
+                .put("p_payer_contributions", payersArr)
+                .put("p_split_details", detailsObj)
+                .put("p_category", expense.category)
+                .put("p_merchant", expense.merchant ?: JSONObject.NULL)
+                .put("p_notes", expense.notes ?: JSONObject.NULL)
                 .toString()
-            val res = transport.request(
+            var res = transport.request(
                 "POST",
                 "$baseUrl/rest/v1/rpc/edit_expense_atomic",
                 baseHeaders(accessToken),
-                body
+                fullBody
             )
+            if (res.statusCode == 404 && res.body.contains("PGRST202") &&
+                expense.splitMode == SplitMode.EQUAL &&
+                expense.payerContributions.size <= 1
+            ) {
+                val legacyBody = JSONObject()
+                    .put("p_expense_id", expense.id)
+                    .put("p_expected_version", expectedVersion)
+                    .put("p_description", expense.description)
+                    .put("p_amount_paise", expense.amountPaise)
+                    .put("p_payer_user_id", expense.payerId)
+                    .put("p_purchase_date", expense.purchaseDateIso)
+                    .put("p_shares", sharesJson)
+                    .toString()
+                res = transport.request(
+                    "POST",
+                    "$baseUrl/rest/v1/rpc/edit_expense_atomic",
+                    baseHeaders(accessToken),
+                    legacyBody
+                )
+            }
             if (res.statusCode in 200..299) {
                 val version = res.body.trim().toIntOrNull() ?: (expectedVersion + 1)
                 RemoteResult.Success(version)
@@ -598,13 +660,32 @@ class SupabaseRemoteClient(
                 .put("p_to_user_id", repayment.toMemberId)
                 .put("p_amount_paise", repayment.amountPaise)
                 .put("p_external_reference", repayment.externalReference ?: JSONObject.NULL)
+                .put("p_payment_provider", repayment.paymentProvider.name)
                 .toString()
-            val res = transport.request(
+            var res = transport.request(
                 "POST",
                 "$baseUrl/rest/v1/rpc/report_settlement_atomic",
                 baseHeaders(accessToken),
                 body
             )
+            if (res.statusCode == 404 && res.body.contains("PGRST202") &&
+                repayment.paymentProvider == PaymentProvider.UPI_MANUAL
+            ) {
+                val legacyBody = JSONObject()
+                    .put("p_settlement_id", repayment.id)
+                    .put("p_household_id", repayment.householdId)
+                    .put("p_client_operation_id", repayment.clientOperationId)
+                    .put("p_to_user_id", repayment.toMemberId)
+                    .put("p_amount_paise", repayment.amountPaise)
+                    .put("p_external_reference", repayment.externalReference ?: JSONObject.NULL)
+                    .toString()
+                res = transport.request(
+                    "POST",
+                    "$baseUrl/rest/v1/rpc/report_settlement_atomic",
+                    baseHeaders(accessToken),
+                    legacyBody
+                )
+            }
             if (res.statusCode in 200..299) RemoteResult.Success(Unit) else mapFailure(res)
         } catch (e: IOException) {
             RemoteResult.Failure(RemoteFailureReason.OFFLINE, e.message ?: "Network unreachable.")
@@ -767,6 +848,14 @@ class SupabaseRemoteClient(
             }
         }.sortedByDescending { it.previousVersion }
 
+        val rawPayers = obj.opt("payer_contributions_json")?.toString().orEmpty()
+        val payerContributions = decodePayerContributionsJson(rawPayers)
+        val rawSplitDetails = obj.opt("split_details_json")?.toString()
+        val splitDetails = rawSplitDetails?.let(::decodeSplitDetailsJson)
+        val splitMode = runCatching {
+            SplitMode.valueOf(obj.optString("split_mode", "EQUAL"))
+        }.getOrDefault(SplitMode.EQUAL)
+
         return ExpenseRecord(
             id = obj.getString("id"),
             clientOperationId = obj.getString("client_operation_id"),
@@ -777,6 +866,12 @@ class SupabaseRemoteClient(
             recordedById = obj.getString("recorded_by_user_id"),
             purchaseDateIso = obj.getString("purchase_date"),
             participantShares = shares,
+            payerContributions = payerContributions,
+            splitMode = splitMode,
+            splitDetails = splitDetails,
+            category = obj.optString("category", "General").ifBlank { "General" },
+            merchant = obj.optString("merchant").takeIf { it.isNotBlank() && it != "null" },
+            notes = obj.optString("notes").takeIf { it.isNotBlank() && it != "null" },
             version = obj.optInt("version", 1),
             createdAtMillis = parseIsoMillis(obj.getString("created_at")),
             syncStatus = SyncStatus.SYNCED,
